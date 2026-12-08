@@ -1,0 +1,39 @@
+antecedents,consequents,support,confidence,lift,kulczynski,imbalance_ratio
+"Do_am_Cao, Gio_Dem_khuya, Ngay_lam_viec",Nhu_cau_Thap,0.080269,0.99359,3.004105,0.618141,0.75456
+"Gio_Dem_khuya, Ngay_lam_viec, Nhiet_do_Mat",Nhu_cau_Thap,0.081996,0.991649,2.998238,0.619781,0.748437
+"Gio_Dem_khuya, Ngay_lam_viec",Nhu_cau_Thap,0.165487,0.987637,2.986108,0.743993,0.490318
+"Gio_Dem_khuya, Ngay_lam_viec, Thoi_tiet_Quang_dang",Nhu_cau_Thap,0.109097,0.986472,2.982586,0.658163,0.662626
+"Gio_Dem_khuya, Nhiet_do_Lanh",Nhu_cau_Thap,0.053513,0.984127,2.975495,0.572961,0.83342
+"Gio_Cao_diem_chieu, Nhiet_do_Nong, Thoi_tiet_Quang_dang",Nhu_cau_Cao,0.056965,0.977295,2.965156,0.575065,0.819857
+"Do_am_TB, Gio_Dem_khuya, Ngay_lam_viec",Nhu_cau_Thap,0.076932,0.980205,2.963637,0.606404,0.759134
+"Gio_Dem_khuya, Mua_Dong",Nhu_cau_Thap,0.056793,0.980139,2.963437,0.575925,0.821949
+"Gio_Cao_diem_chieu, Ngay_lam_viec, Nhiet_do_Nong",Nhu_cau_Cao,0.052247,0.958817,2.909093,0.558668,0.829027
+"Gio_Cao_diem_chieu, Nhiet_do_Nong",Nhu_cau_Cao,0.072789,0.954717,2.896653,0.587781,0.760712
+"Do_am_Cao, Gio_Dem_khuya, Nhiet_do_Mat",Nhu_cau_Thap,0.058461,0.934683,2.826,0.55572,0.800997
+"Do_am_Cao, Gio_Dem_khuya",Nhu_cau_Thap,0.105932,0.924197,2.794296,0.622241,0.636718
+"Do_am_Cao, Gio_Dem_khuya, Thoi_tiet_Quang_dang",Nhu_cau_Thap,0.056793,0.914736,2.765691,0.543224,0.799486
+Gio_Dem_khuya,Nhu_cau_Thap,0.224869,0.913938,2.76328,0.796913,0.24068
+"Gio_Dem_khuya, Nhiet_do_Mat",Nhu_cau_Thap,0.108464,0.912833,2.759938,0.620387,0.621289
+"Gio_Dem_khuya, Thoi_tiet_Nhieu_may",Nhu_cau_Thap,0.058749,0.910794,2.753773,0.54421,0.791211
+"Gio_Dem_khuya, Mua_Xuan",Nhu_cau_Thap,0.057483,0.910665,2.753385,0.542233,0.795587
+"Gio_Dem_khuya, Thoi_tiet_Quang_dang",Nhu_cau_Thap,0.148052,0.908545,2.746974,0.67809,0.485434
+"Gio_Dem_khuya, Mua_Thu",Nhu_cau_Thap,0.054894,0.905983,2.739227,0.535977,0.802976
+"Gio_Dem_khuya, Nhiet_do_Mat, Thoi_tiet_Quang_dang",Nhu_cau_Thap,0.06646,0.902344,2.728224,0.551642,0.76077
+"Do_am_TB, Gio_Dem_khuya",Nhu_cau_Thap,0.105184,0.901825,2.726657,0.609925,0.625694
+"Do_am_TB, Gio_Dem_khuya, Thoi_tiet_Quang_dang",Nhu_cau_Thap,0.079291,0.899478,2.719559,0.569607,0.714334
+"Gio_Dem_khuya, Mua_He",Nhu_cau_Thap,0.055699,0.865058,2.615491,0.516732,0.784709
+"Gio_Dem_khuya, Nhiet_do_Nong",Nhu_cau_Thap,0.062892,0.863349,2.610324,0.526751,0.756967
+"Gio_Cao_diem_chieu, Ngay_lam_viec, Thoi_tiet_Quang_dang",Nhu_cau_Cao,0.068186,0.854978,2.594041,0.530928,0.732333
+"Gio_Cao_diem_chieu, Thoi_tiet_Quang_dang",Nhu_cau_Cao,0.093216,0.799605,2.426037,0.541213,0.603521
+"Do_am_TB, Gio_Cao_diem_chieu",Nhu_cau_Cao,0.060245,0.798627,2.423069,0.490707,0.73715
+"Gio_Cao_diem_chieu, Ngay_lam_viec",Nhu_cau_Cao,0.090914,0.792377,2.404107,0.534108,0.607945
+"Do_am_Thap, Gio_Cao_diem_chieu",Nhu_cau_Cao,0.051556,0.771084,2.339503,0.463754,0.761762
+"Do_am_Thap, Nhiet_do_Nong",Nhu_cau_Cao,0.065309,0.76793,2.329932,0.48304,0.700049
+"Do_am_Thap, Nhiet_do_Nong, Thoi_tiet_Quang_dang",Nhu_cau_Cao,0.058864,0.766867,2.326706,0.472731,0.727604
+"Cuoi_tuan_Le, Gio_Dem_khuya",Nhu_cau_Thap,0.059382,0.756598,2.287565,0.468069,0.721053
+Gio_Cao_diem_chieu,Nhu_cau_Cao,0.124173,0.740055,2.245359,0.5584,0.433549
+"Cuoi_tuan_Le, Gio_Giua_ngay",Nhu_cau_Cao,0.057541,0.721501,2.189064,0.448041,0.710173
+"Do_am_TB, Nhiet_do_Lanh",Nhu_cau_Thap,0.06036,0.652769,1.973639,0.417634,0.656676
+"Mua_Dong, Nhiet_do_Lanh",Nhu_cau_Thap,0.077392,0.629682,1.903834,0.431838,0.552378
+Nhiet_do_Lanh,Nhu_cau_Thap,0.102825,0.621998,1.880602,0.466444,0.420691
+"Nhiet_do_Lanh, Thoi_tiet_Quang_dang",Nhu_cau_Thap,0.06738,0.618595,1.870313,0.411159,0.595827

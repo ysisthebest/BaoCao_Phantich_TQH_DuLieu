@@ -1,0 +1,103 @@
+{
+  "health_before": {
+    "n_rows": 17379,
+    "n_cols": 18,
+    "missing_values_total": 0,
+    "duplicate_rows": 0,
+    "duplicate_timestamps": 0,
+    "expected_continuous_hours": 17544,
+    "missing_hours_in_timeline": 165,
+    "cnt_equation_mismatches": 0,
+    "hum_zero_count": 22,
+    "windspeed_zero_count": 2180,
+    "weathersit_4_count": 3,
+    "cnt_iqr_outliers": 505,
+    "temp_atemp_pearson_r": 0.9877,
+    "season_actual_months": {
+      "1": [
+        1,
+        2,
+        3,
+        12
+      ],
+      "2": [
+        3,
+        4,
+        5,
+        6
+      ],
+      "3": [
+        6,
+        7,
+        8,
+        9
+      ],
+      "4": [
+        9,
+        10,
+        11,
+        12
+      ]
+    }
+  },
+  "imputation_comparison": {
+    "target_column": "windspeed_kmh (0 -> NaN, 2.180 bản ghi)",
+    "eval_masked_samples": 1519,
+    "method_1_linear_interpolation": {
+      "MAE_kmh": 2.917,
+      "RMSE_kmh": 4.079
+    },
+    "method_2_group_median_mnth_hr": {
+      "MAE_kmh": 5.195,
+      "RMSE_kmh": 6.798
+    },
+    "chosen_method": "linear_interpolation",
+    "reason": "Nội suy tuyến tính theo thời gian đạt RMSE và MAE thấp hơn rõ rệt do tốc độ gió và độ ẩm thay đổi liên tục theo giờ."
+  },
+  "health_after": {
+    "n_rows": 17379,
+    "n_cols": 39,
+    "missing_values_total": 0,
+    "duplicate_rows": 0,
+    "hum_zero_count": 0,
+    "windspeed_zero_count": 0,
+    "weathersit_clean_levels": [
+      1,
+      2,
+      3
+    ],
+    "demand_thresholds": {
+      "q33": 69.0,
+      "q67": 226.0,
+      "q75_peak_threshold": 281.0
+    },
+    "dropped_redundant_feature_note": "Loại bỏ atemp_c khi huấn luyện mô hình tuyến tính vì r(temp_c, atemp_c) = 0.9877.",
+    "pca_summary": {
+      "features": [
+        "temp_c",
+        "atemp_c",
+        "hum_pct",
+        "windspeed_kmh",
+        "hr_sin",
+        "hr_cos"
+      ],
+      "explained_variance_ratio": [
+        0.3561,
+        0.265,
+        0.1679,
+        0.1218,
+        0.0872,
+        0.0019
+      ],
+      "cumulative_variance_ratio": [
+        0.3561,
+        0.6211,
+        0.789,
+        0.9108,
+        0.9981,
+        1.0
+      ],
+      "components_for_85pct": 4
+    }
+  }
+}

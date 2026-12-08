@@ -1,0 +1,7 @@
+model,best_params,cv_rmse,MAE,RMSE,R2
+RF Tách riêng (Casual + Registered),"{'max_depth': 20, 'min_samples_leaf': 1}",,53.43,80.76,0.8658
+Rừng ngẫu nhiên (Random Forest),"{'max_depth': 20, 'min_samples_leaf': 1}",39.51,54.0,81.21,0.8643
+Cây hồi quy (Decision Tree),"{'max_depth': 16, 'min_samples_leaf': 5}",50.25,59.33,92.02,0.8258
+k-NN hồi quy,"{'n_neighbors': 9, 'weights': 'distance'}",74.11,88.27,133.8,0.6317
+Hồi quy tuyến tính (Ridge),{'alpha': 10.0},116.46,120.32,164.02,0.4466
+Baseline (Trung bình tập train),{'strategy': 'mean'},,174.98,232.61,-0.113

@@ -1,0 +1,15 @@
+{
+  "min_support": 0.05,
+  "min_confidence": 0.6,
+  "max_len": 4,
+  "n_transactions": 17379,
+  "n_freq_itemsets_scratch": 461,
+  "n_freq_itemsets_mlxtend": 461,
+  "freq_itemsets_exact_match": true,
+  "max_support_abs_diff": 0.0,
+  "n_rules_scratch": 425,
+  "n_rules_mlxtend": 425,
+  "rules_exact_match": true,
+  "runtime_scratch_sec": 4.0848,
+  "runtime_mlxtend_sec": 0.3336
+}

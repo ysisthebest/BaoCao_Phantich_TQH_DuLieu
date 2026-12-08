@@ -1,0 +1,4 @@
+algorithm,n_clusters,noise_points,silhouette,davies_bouldin
+K-Means (k=3),3,0,0.3816,0.9156
+Phân cụm phân cấp - Ward (k=3),3,0,0.3852,0.9217
+"DBSCAN (eps=3.2, min_samples=8)",1,13,,

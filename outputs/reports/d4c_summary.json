@@ -1,0 +1,76 @@
+{
+  "clustering": {
+    "n_days_clustered": 723,
+    "chosen_k": 3,
+    "pca_2d_explained_variance": [
+      0.4999,
+      0.3493
+    ],
+    "algorithm_comparison": [
+      {
+        "algorithm": "K-Means (k=3)",
+        "n_clusters": 3,
+        "noise_points": 0,
+        "silhouette": 0.3816,
+        "davies_bouldin": 0.9156
+      },
+      {
+        "algorithm": "Phân cụm phân cấp - Ward (k=3)",
+        "n_clusters": 3,
+        "noise_points": 0,
+        "silhouette": 0.3852,
+        "davies_bouldin": 0.9217
+      },
+      {
+        "algorithm": "DBSCAN (eps=3.2, min_samples=8)",
+        "n_clusters": 1,
+        "noise_points": 13,
+        "silhouette": null,
+        "davies_bouldin": null
+      }
+    ]
+  },
+  "time_series": {
+    "total_rentals_2011": 1243103,
+    "total_rentals_2012": 2049576,
+    "yoy_growth_pct": 64.88,
+    "n_anomalies_detected": 16,
+    "top_anomalies": [
+      {
+        "dteday": "2011-10-29",
+        "cnt": 627,
+        "temp_c": 10.420833333333336,
+        "weathersit_max": 3,
+        "rolling_zscore": -3.72
+      },
+      {
+        "dteday": "2012-04-22",
+        "cnt": 1027,
+        "temp_c": 16.263333333333332,
+        "weathersit_max": 3,
+        "rolling_zscore": -3.65
+      },
+      {
+        "dteday": "2012-10-29",
+        "cnt": 22,
+        "temp_c": 18.04,
+        "weathersit_max": 3,
+        "rolling_zscore": -3.34
+      },
+      {
+        "dteday": "2012-10-07",
+        "cnt": 3510,
+        "temp_c": 17.04916666666666,
+        "weathersit_max": 3,
+        "rolling_zscore": -3.18
+      },
+      {
+        "dteday": "2012-05-14",
+        "cnt": 2843,
+        "temp_c": 23.50666666666666,
+        "weathersit_max": 3,
+        "rolling_zscore": -3.17
+      }
+    ]
+  }
+}
