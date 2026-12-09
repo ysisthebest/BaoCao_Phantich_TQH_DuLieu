@@ -167,13 +167,26 @@ def get_theme_tokens(is_dark: bool) -> dict:
 
 
 def inject_adminator_css(t: dict) -> None:
+    scheme = "dark" if t["is_dark"] else "light"
+    opt_active_bg = "#1e3a6e" if t["is_dark"] else "#eff6ff"
+    opt_active_txt = "#93c5fd" if t["is_dark"] else "#1d4ed8"
     css = f"""
     <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
 
+    :root {{
+        color-scheme: {scheme} !important;
+        --background-color: {t["bg"]} !important;
+        --secondary-background-color: {t["card_bg"]} !important;
+        --text-color: {t["text_primary"]} !important;
+        --primary-color: #3b82f6 !important;
+        --border-color: {t["card_border"]} !important;
+    }}
     html, body, [class*="css"] {{
         font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
         font-size: 15.5px;
+        color: {t["text_primary"]};
+        background-color: {t["bg"]};
     }}
     .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] {{
         background-color: {t["bg"]} !important;
@@ -265,12 +278,14 @@ def inject_adminator_css(t: dict) -> None:
         color: {t["pill_active_text"]} !important;
         font-weight: 700 !important;
     }}
-    /* Pills & Segmented Control (Rõ trạng thái Đang chọn vs Chưa chọn, không còn nền lệch màu) */
+    /* Pills & Segmented Control (Bắt trọn cả stButtonGroup lẫn BaseWeb button-group, nổi bật rõ nút đang chọn) */
     [data-testid="stButtonGroup"],
-    [data-testid="stButtonGroup"] > div {{
+    [data-testid="stButtonGroup"] > div,
+    [data-baseweb="button-group"] {{
         background-color: transparent !important;
     }}
-    [data-testid="stButtonGroup"] button {{
+    [data-testid="stButtonGroup"] button,
+    [data-baseweb="button-group"] button {{
         background-color: {t["pill_bg"]} !important;
         color: {t["text_secondary"]} !important;
         border: 1px solid {t["pill_border"]} !important;
@@ -280,31 +295,48 @@ def inject_adminator_css(t: dict) -> None:
         padding: 6px 11px !important;
         transition: all 0.14s ease !important;
     }}
-    [data-testid="stButtonGroup"] button p {{
+    [data-testid="stButtonGroup"] button p,
+    [data-baseweb="button-group"] button p {{
         color: {t["text_secondary"]} !important;
     }}
-    [data-testid="stButtonGroup"] button:hover {{
+    [data-testid="stButtonGroup"] button:hover,
+    [data-baseweb="button-group"] button:hover {{
         border-color: #3b82f6 !important;
         color: {t["text_primary"]} !important;
     }}
-    [data-testid="stButtonGroup"] button:hover p {{
+    [data-testid="stButtonGroup"] button:hover p,
+    [data-baseweb="button-group"] button:hover p {{
         color: {t["text_primary"]} !important;
     }}
+    section[data-testid="stSidebar"] button[aria-pressed="true"],
+    section[data-testid="stSidebar"] button[aria-checked="true"],
+    section[data-testid="stSidebar"] button[kind="pillsActive"],
+    section[data-testid="stSidebar"] button[kind="segmented_controlActive"],
+    section[data-testid="stSidebar"] button[data-testid="stBaseButton-pillsActive"],
+    section[data-testid="stSidebar"] button[data-testid="stBaseButton-segmented_controlActive"],
     [data-testid="stButtonGroup"] button[aria-pressed="true"],
-    [data-testid="stButtonGroup"] button[data-testid="stBaseButton-pillsActive"],
-    [data-testid="stButtonGroup"] button[data-testid="stBaseButton-segmented_controlActive"],
-    [data-testid="stButtonGroup"] button[kind="pillsActive"],
-    [data-testid="stButtonGroup"] button[kind="segmented_controlActive"] {{
+    [data-testid="stButtonGroup"] button[aria-checked="true"],
+    [data-baseweb="button-group"] button[aria-pressed="true"],
+    [data-baseweb="button-group"] button[aria-checked="true"],
+    button[kind="pillsActive"],
+    button[kind="segmented_controlActive"],
+    button[data-testid="stBaseButton-pillsActive"],
+    button[data-testid="stBaseButton-segmented_controlActive"] {{
+        background: #2563eb !important;
         background-color: #2563eb !important;
         color: #ffffff !important;
         border: 1px solid #3b82f6 !important;
         font-weight: 700 !important;
-        box-shadow: 0 2px 8px rgba(37,99,235,0.32) !important;
+        box-shadow: 0 2px 10px rgba(37,99,235,0.38) !important;
     }}
-    [data-testid="stButtonGroup"] button[aria-pressed="true"] p,
-    [data-testid="stButtonGroup"] button[kind="pillsActive"] p,
-    [data-testid="stButtonGroup"] button[kind="segmented_controlActive"] p {{
+    section[data-testid="stSidebar"] button[aria-pressed="true"] *,
+    section[data-testid="stSidebar"] button[aria-checked="true"] *,
+    button[kind="pillsActive"] *,
+    button[kind="segmented_controlActive"] *,
+    button[data-testid="stBaseButton-pillsActive"] *,
+    button[data-testid="stBaseButton-segmented_controlActive"] * {{
         color: #ffffff !important;
+        -webkit-text-fill-color: #ffffff !important;
         font-weight: 700 !important;
     }}
     /* Toggle & Checkbox */
@@ -325,43 +357,100 @@ def inject_adminator_css(t: dict) -> None:
     [data-testid="stSlider"] [data-baseweb="slider"] > div > div {{
         background-color: {t["track_bg"]} !important;
     }}
-    /* Native Selectbox / Input / Popover / Expander / Alert overrides */
-    div[data-baseweb="select"] > div {{
+    /* Native Selectbox / Dropdown / Popover (Đảm bảo độ tương phản cao tuyệt đối ở cả Sáng & Tối) */
+    [data-testid="stSelectbox"] div[data-baseweb="select"],
+    [data-testid="stSelectbox"] div[data-baseweb="select"] > div,
+    [data-testid="stSelectbox"] div[data-baseweb="select"] > div > div,
+    div[data-baseweb="select"],
+    div[data-baseweb="select"] > div,
+    div[data-baseweb="select"] > div > div {{
+        background: {t["input_bg"]} !important;
         background-color: {t["input_bg"]} !important;
-        border-color: {t["input_border"]} !important;
         color: {t["text_primary"]} !important;
+    }}
+    [data-testid="stSelectbox"] div[data-baseweb="select"] > div {{
+        border: 1px solid {t["input_border"]} !important;
         border-radius: 10px !important;
+        box-shadow: none !important;
+        transition: border-color 0.15s ease !important;
     }}
-    div[data-baseweb="select"] span,
-    div[data-baseweb="select"] div,
-    div[data-baseweb="select"] input {{
+    [data-testid="stSelectbox"] div[data-baseweb="select"] > div:hover,
+    [data-testid="stSelectbox"] div[data-baseweb="select"] > div:focus-within {{
+        border-color: #3b82f6 !important;
+    }}
+    [data-testid="stSelectbox"] div[data-baseweb="select"] * {{
         color: {t["text_primary"]} !important;
+        -webkit-text-fill-color: {t["text_primary"]} !important;
     }}
-    div[data-baseweb="select"] svg {{
+    [data-testid="stSelectbox"] div[data-baseweb="select"] input {{
+        background: transparent !important;
+        background-color: transparent !important;
+    }}
+    [data-testid="stSelectbox"] div[data-baseweb="select"] svg {{
         fill: {t["text_secondary"]} !important;
         color: {t["text_secondary"]} !important;
     }}
-    div[data-baseweb="popover"],
-    div[data-baseweb="popover"] > div,
-    ul[role="listbox"] {{
+    /* Dropdown Popover Portal (phủ mọi lớp con của BaseWeb Layer & Virtual List) */
+    body div[data-baseweb="popover"],
+    body div[data-baseweb="popover"] > div,
+    body div[data-baseweb="popover"] ul,
+    body div[data-baseweb="popover"] div,
+    body [data-testid="stSelectboxVirtualDropdown"],
+    body [data-testid="stSelectboxVirtualDropdown"] div {{
         background-color: {t["card_bg"]} !important;
+        color: {t["text_primary"]} !important;
+    }}
+    body div[data-baseweb="popover"] > div {{
         border: 1px solid {t["card_border"]} !important;
-        color: {t["text_primary"]} !important;
+        border-radius: 12px !important;
+        box-shadow: {t["card_shadow"]} !important;
+        overflow: hidden !important;
     }}
-    li[role="option"] {{
+    body div[data-baseweb="popover"] li[role="option"] {{
         background-color: {t["card_bg"]} !important;
         color: {t["text_primary"]} !important;
+        padding: 9px 14px !important;
+        font-size: 0.92rem !important;
     }}
-    li[role="option"]:hover,
-    li[role="option"][aria-selected="true"] {{
-        background-color: {t["hover_bg"]} !important;
+    body div[data-baseweb="popover"] li[role="option"] * {{
+        background-color: transparent !important;
         color: {t["text_primary"]} !important;
+        -webkit-text-fill-color: {t["text_primary"]} !important;
+    }}
+    body div[data-baseweb="popover"] li[role="option"]:hover {{
+        background-color: {t["hover_bg"]} !important;
+    }}
+    body div[data-baseweb="popover"] li[role="option"]:hover * {{
+        background-color: transparent !important;
+        color: {t["text_primary"]} !important;
+        -webkit-text-fill-color: {t["text_primary"]} !important;
+    }}
+    body div[data-baseweb="popover"] li[role="option"][aria-selected="true"] {{
+        background-color: {opt_active_bg} !important;
+        font-weight: 700 !important;
+    }}
+    body div[data-baseweb="popover"] li[role="option"][aria-selected="true"] * {{
+        background-color: transparent !important;
+        color: {opt_active_txt} !important;
+        -webkit-text-fill-color: {opt_active_txt} !important;
+        font-weight: 700 !important;
+    }}
+    body div[data-baseweb="popover"] svg {{
+        fill: {t["text_secondary"]} !important;
+        color: {t["text_secondary"]} !important;
     }}
     div[data-testid="stExpander"],
+    div[data-testid="stExpander"] details,
+    div[data-testid="stExpander"] summary,
     div[data-testid="stExpanderDetails"] {{
+        background: {t["card_bg"]} !important;
         background-color: {t["card_bg"]} !important;
         border-color: {t["card_border"]} !important;
         border-radius: 12px !important;
+    }}
+    div[data-testid="stExpander"] summary:hover {{
+        background: {t["hover_bg"]} !important;
+        background-color: {t["hover_bg"]} !important;
     }}
     div[data-testid="stExpander"] summary,
     div[data-testid="stExpander"] summary p,
@@ -879,16 +968,18 @@ def main():
         # Bộ lọc nghiệp vụ gọn gàng trong 1 khung riêng có viền rõ ràng
         st.markdown('<div class="adm-sec-hdr" style="margin-top:18px;">BỘ LỌC NGHIỆP VỤ</div>', unsafe_allow_html=True)
 
-        year_sel = st.segmented_control(
+        year_sel = st.pills(
             "Năm",
             options=["Tất cả", "2011", "2012"],
             default="Tất cả",
+            selection_mode="single",
             key="flt_year",
         )
-        day_sel = st.segmented_control(
+        day_sel = st.pills(
             "Loại ngày",
             options=["Tất cả", "Ngày làm việc", "Cuối tuần / Lễ"],
             default="Tất cả",
+            selection_mode="single",
             key="flt_day",
         )
         season_short = st.pills(
@@ -1543,7 +1634,9 @@ def main():
         )
         st.plotly_chart(style_plotly(fig_ts, t, height=380), use_container_width=True)
         with st.expander("Xem bảng chi tiết 16 ngày bất thường"):
-            st.markdown(render_html_table(anomalies), unsafe_allow_html=True)
+            anom_disp = anomalies.copy()
+            anom_disp["temp_c"] = anom_disp["temp_c"].round(1)
+            st.markdown(render_html_table(anom_disp), unsafe_allow_html=True)
 
     # =========================================================================
     # PAGE 6: SỨC KHỎE DỮ LIỆU (D2-D3)
