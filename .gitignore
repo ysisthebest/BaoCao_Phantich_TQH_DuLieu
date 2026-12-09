@@ -1,0 +1,17 @@
+# Python & cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Temporary demo outputs
+outputs/reports/demo_*.csv
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+*.tmp
+~$*.docx
+~$*.pptx
+outputs/models/*.pkl 

@@ -1,0 +1,24 @@
+{
+  "dataset_name": "Bike Sharing Dataset (UCI Machine Learning Repository)",
+  "source_url": "https://archive.ics.uci.edu/static/public/275/bike+sharing+dataset.zip",
+  "license": "CC BY 4.0 (Fanaee-T & Gama, 2013)",
+  "verified_at_utc": "2026-12-08T14:35:15.349384+00:00",
+  "files": {
+    "bike_sharing.zip": {
+      "size_bytes": 279992,
+      "sha256": "b70182d0d0508e9abbb79306ce5c0cec34869000f8220175ac83d11dbe845401"
+    },
+    "hour.csv": {
+      "size_bytes": 1156736,
+      "sha256": "e03de4ee4ef4dc376ac6e04bf829673c6269e8eba5c60fa121640fa2f829504f"
+    },
+    "day.csv": {
+      "size_bytes": 57569,
+      "sha256": "a6bcf826782d3c0fbfdcbeead17cd0884185a0dafe8ff10cd48a874ee7ba18be"
+    },
+    "Readme.txt": {
+      "size_bytes": 5607,
+      "sha256": "b92c8628622948bf0828c43a1b315d1517c3d7fd63654730d0dea379b8e88175"
+    }
+  }
+}
