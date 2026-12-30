@@ -19,7 +19,7 @@ Dự án Báo cáo chuyên đề học phần **Phân tích và Trực quan hóa
 ## Tính năng chính của hệ thống
 
 - **Dashboard điều phối 1 màn hình (`app.py` — 7 trang tương tác)**: Giao diện phong cách Adminator hỗ trợ hoàn chỉnh **Chế độ Tối (Dark Mode)** và **Chế độ Sáng (Light Mode)**, hiển thị 4 chỉ số KPI, cơ cấu 4 mùa, 3 vòng tròn độ tin cậy (`Khách đăng ký`, `R²`, `ROC-AUC`), bộ lọc `st.pills` tương tác (`Năm`, `Loại ngày`, `Mùa`, `Thời tiết`) và bảng kế hoạch điều phối ưu tiên.
-- **Trung tâm Vận hành Realtime (Live) (`src/realtime_ops.py`)**: Kết nối trực tiếp 2 nguồn dữ liệu mở không cần API key — **Capital Bikeshare GBFS Live Feed** (~876 trạm xe đạp thật tại Washington D.C.: xe thường, e-bike, chỗ trống, GPS) và **Open-Meteo 48h Live API** (Washington D.C. / Hà Nội / TP.HCM). Tự động chạy thuật toán ghép cặp **Haversine Nearest-Neighbor** để xuất **Lệnh điều phối xe tải (.csv)**, dự báo nhu cầu 48 giờ tới kèm hành động vận hành và tự động chuyển sang **Offline Fallback** khi mất mạng.
+- **Ứng dụng Realtime Hà Nội (`src/realtime_ops.py`)**: Kết nối trực tiếp 2 nguồn dữ liệu thực tế miễn phí không cần API key tại **5 khu vực Hà Nội** (Toàn TP, Cầu Giấy – ĐH Điện Lực, Hoàn Kiếm, Tây Hồ, Đống Đa – Hai Bà Trưng): **Open-Meteo Weather API** (nhiệt độ, độ ẩm, gió, xác suất mưa 48h) và **Open-Meteo Air Quality API** (bụi mịn **PM2.5** & chỉ số **US AQI** 48h). Áp dụng học chuyển giao từ mô hình Random Forest đã huấn luyện (quy đổi quy mô đội xe TNGo Hà Nội ~1.000 xe + hiệu chỉnh suy giảm cầu theo AQI) để xuất **Lịch điều phối & phân bổ khu vực trọng điểm 48h tới (.csv)**, tự động dự phòng Offline khi mất mạng.
 - **Công cụ mô phỏng What-If, Điều phối đội xe & Phân tích mô hình**: Mô phỏng đường cong dự báo 24 giờ đầy đủ kèm cảnh báo thiếu xe theo công suất đội xe (Prescriptive D6); bộ 4 tab chuyên sâu gồm **Thực tế vs Dự báo đa mô hình**, **Phân tích lỗi (Residual)**, **Feature Importance Top 12**, đường cong **ROC / Precision–Recall** và **Ma trận nhầm lẫn**.
 - **Luật kết hợp Apriori tự lập trình (`src/apriori_scratch.py`)**: Cài đặt từ đầu theo tính chất tỉa ứng viên Apriori, tính đủ `Support`, `Confidence`, `Lift`, `Kulczynski` (bất biến null) và `IR`, đối chiếu khớp **100%** với `mlxtend`; hỗ trợ chỉnh trực tiếp `min_sup`/`min_conf`/`min_lift`, vẽ **Đồ thị Mạng Luật (Network Graph)** và tải `.csv` ngay trên giao diện.
 - **Phân lớp giờ cao điểm & k-NN tự lập trình (`src/classifier_scratch.py`, `src/modeling.py`)**: Chia tập **80/20 theo trình tự thời gian** trước mọi bước tiền xử lý có học (0% rò rỉ dữ liệu), tự cài thuật toán `k-NN` đối chiếu khớp **100%** với `scikit-learn`.
@@ -98,7 +98,7 @@ TQHvaPTDL/
 │   ├── classifier_scratch.py       # D4b: k-NN phân lớp tự lập trình đối chiếu scikit-learn
 │   ├── modeling.py                 # D4b: Hồi quy (Baseline + 5 mô hình) & Phân lớp (Baseline + 4 mô hình)
 │   ├── clustering_ts.py            # D4c: Phân cụm 24h (K-Means, Ward, DBSCAN) & Chuỗi thời gian + Bất thường
-│   ├── realtime_ops.py             # Vận hành Realtime: Open-Meteo 48h, Capital Bikeshare GBFS (~876 trạm) & Haversine Dispatch
+│   ├── realtime_ops.py             # Realtime Hà Nội: Open-Meteo Thời tiết + PM2.5/AQI 48h & quy đổi điều phối TNGo
 │   └── visualize.py                # Sinh 12 biểu đồ chất lượng cao (300 DPI) có tiêu đề nêu kết luận
 ├── scripts/
 │   └── download_data.py            # Script tải dữ liệu gốc UCI & kiểm chứng SHA-256

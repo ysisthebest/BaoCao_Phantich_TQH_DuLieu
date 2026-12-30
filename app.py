@@ -27,14 +27,9 @@ from src.apriori_scratch import (
     generate_rules_from_scratch,
 )
 from src.realtime_ops import (
-    CITIES,
+    HANOI_ZONES,
     build_model_features_from_weather,
-    compute_live_delta,
-    enrich_station_metrics,
-    fetch_live_stations,
-    fetch_live_weather_48h,
-    find_nearest_stations,
-    generate_rebalancing_plan,
+    fetch_hanoi_realtime_48h,
 )
 
 ROOT = Path(__file__).resolve().parent
@@ -120,14 +115,9 @@ def get_transactions(_df: pd.DataFrame):
     return build_transactions(_df)
 
 
-@st.cache_data(ttl=25, show_spinner=False)
-def get_live_weather_cached(city_key: str):
-    return fetch_live_weather_48h(city_key)
-
-
-@st.cache_data(ttl=25, show_spinner=False)
-def get_live_stations_cached(city_key: str):
-    return fetch_live_stations(city_key)
+@st.cache_data(ttl=180, show_spinner=False)
+def get_hanoi_live_cached(zone_key: str):
+    return fetch_hanoi_realtime_48h(zone_key)
 
 
 # =============================================================================
@@ -1000,7 +990,7 @@ def main():
         st.markdown('<div class="adm-sec-hdr">WORKSPACE</div>', unsafe_allow_html=True)
         nav_items = [
             ("Dashboard", "Dashboard", ":material/space_dashboard:"),
-            ("Vận hành Realtime (Live)", "Vận hành Realtime (Live)", ":material/sensors:"),
+            ("Realtime Hà Nội (Live)", "Realtime Hà Nội (Live)", ":material/sensors:"),
             ("Biểu đồ & Thời tiết", "Biểu đồ & Thời tiết", ":material/bar_chart:"),
             ("Dự báo What-If", "Dự báo What-If", ":material/auto_graph:"),
             ("Luật kết hợp (Apriori)", "Luật kết hợp (Apriori)", ":material/hub:"),
@@ -1088,8 +1078,8 @@ def main():
     ]
 
     topbar_right = (
-        "Live Ops · Open-Meteo & GBFS Realtime"
-        if clean_page_name == "Vận hành Realtime (Live)"
+        "Hà Nội Live · Thời tiết & PM2.5/AQI thực tế"
+        if clean_page_name == "Realtime Hà Nội (Live)"
         else f"Capital Bikeshare · {len(df_f):,} giờ được lọc"
     )
     st.markdown(
@@ -1342,501 +1332,343 @@ def main():
             st.markdown(todo_html, unsafe_allow_html=True)
 
     # =========================================================================
-    # PAGE 2: GIÁM SÁT & ĐIỀU PHỐI REALTIME (CHUẨN GBFS STREAMING + STATION INSPECTOR)
+    # PAGE 2: ỨNG DỤNG REALTIME HÀ NỘI (THỜI TIẾT + PM2.5/AQI THẬT -> ĐIỀU PHỐI 48H)
     # =========================================================================
-    elif clean_page_name == "Vận hành Realtime (Live)":
-        city_sel = "Washington D.C. (Capital Bikeshare - Live)"
-
-        hdr_c1, hdr_c2, hdr_c3 = st.columns([2.6, 1.3, 0.9])
+    elif clean_page_name == "Realtime Hà Nội (Live)":
+        hdr_c1, hdr_c2, hdr_c3 = st.columns([2.2, 1.8, 0.8])
         with hdr_c1:
             st.markdown(
                 _clean_html(
                     """
-                    <div class="adm-card-eyebrow">CAPITAL BIKESHARE GBFS LIVE MONITOR · WASHINGTON D.C.</div>
-                    <div class="adm-card-title">Giám sát trạm xe đạp & điều phối theo thời gian thực</div>
+                    <div class="adm-card-eyebrow">HANOI REALTIME OPERATIONS · OPEN-METEO WEATHER & AIR QUALITY (PM2.5/AQI)</div>
+                    <div class="adm-card-title">Ứng dụng mô hình dự báo & điều phối xe đạp công cộng tại Hà Nội</div>
                     """
                 ),
                 unsafe_allow_html=True,
             )
         with hdr_c2:
-            st.markdown("<div style='height:18px;'></div>", unsafe_allow_html=True)
-            auto_stream = st.toggle("Tự động cập nhật (30s)", value=False, key="live_auto_stream")
+            zone_sel = st.selectbox(
+                "Khu vực giám sát tại Hà Nội",
+                options=list(HANOI_ZONES.keys()),
+                index=0,
+                key="hn_zone_sel",
+            )
         with hdr_c3:
-            st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
-            if st.button("Quét ngay", icon=":material/refresh:", use_container_width=True, key="btn_refresh_live"):
-                get_live_weather_cached.clear()
-                get_live_stations_cached.clear()
+            st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
+            if st.button("Cập nhật Live", icon=":material/refresh:", use_container_width=True, key="btn_refresh_hn"):
+                get_hanoi_live_cached.clear()
                 st.rerun()
 
-        with st.expander("Cấu hình ngưỡng cảnh báo & tham số điều phối xe tải", expanded=False):
-            s1, s2, s3, s4, s5 = st.columns(5)
-            low_bike_thr = s1.slider("Cạn xe (≤ xe)", 0, 5, 2, 1)
-            low_dock_thr = s2.slider("Đầy bến (≤ chỗ)", 0, 5, 2, 1)
-            n_trucks = s3.slider("Số xe tải", 2, 12, 6, 1)
-            truck_cap = s4.slider("Sức chở/xe tải", 8, 25, 15, 1)
-            live_fleet_cap = s5.slider("Công suất 48h (xe/h)", 150, 850, 420, 25)
-
-        def _render_live_console():
-            with st.spinner("Đang kéo dữ liệu trực tiếp từ Capital Bikeshare GBFS & Open-Meteo..."):
-                df_w48, cur_w, w_is_live = get_live_weather_cached(city_sel)
-                df_st_raw, st_updated, st_is_live = get_live_stations_cached(city_sel)
-
-            df_st = enrich_station_metrics(df_st_raw, low_bike_thr=low_bike_thr, low_dock_thr=low_dock_thr)
-
-            # Lưu lịch sử các lần quét để tính biến động thực tế (Live Delta & Activity Feed)
-            if "gbfs_prev_df" not in st.session_state:
-                st.session_state["gbfs_prev_df"] = None
-                st.session_state["gbfs_last_ts"] = None
-                st.session_state["gbfs_history"] = []
-
-            prev_df = st.session_state["gbfs_prev_df"]
-            delta_df = compute_live_delta(prev_df, df_st)
-            if st.session_state["gbfs_last_ts"] != st_updated:
-                st.session_state["gbfs_history"].append(
-                    {
-                        "time": st_updated.split(" ")[1] if " " in st_updated else st_updated,
-                        "total_bikes": int(df_st["num_bikes_available"].sum()),
-                        "empty_stations": int((df_st["num_bikes_available"] <= low_bike_thr).sum()),
-                        "full_stations": int((df_st["num_docks_available"] <= low_dock_thr).sum()),
-                    }
-                )
-                st.session_state["gbfs_history"] = st.session_state["gbfs_history"][-20:]
-                if st.session_state["gbfs_last_ts"] is not None:
-                    st.session_state["gbfs_prev_df"] = df_st_raw.copy()
-                else:
-                    st.session_state["gbfs_prev_df"] = df_st_raw.copy()
-                st.session_state["gbfs_last_ts"] = st_updated
-
-            # Dự báo 48 giờ tương lai từ thời tiết thật Open-Meteo + RF tách Casual/Registered
-            X_live_48 = build_model_features_from_weather(df_w48)
-            pred_cas_48 = np.clip(rf_casual.predict(X_live_48), 0, None)
-            pred_reg_48 = np.clip(rf_registered.predict(X_live_48), 0, None)
-            pred_tot_48 = pred_cas_48 + pred_reg_48
-
-            df_fc = df_w48.copy()
-            df_fc["pred_casual"] = np.round(pred_cas_48, 0).astype(int)
-            df_fc["pred_registered"] = np.round(pred_reg_48, 0).astype(int)
-            df_fc["pred_total"] = np.round(pred_tot_48, 0).astype(int)
-            df_fc["shortage"] = np.maximum(df_fc["pred_total"] - live_fleet_cap, 0)
-            peak_thr = mod_sum["split_info"]["peak_threshold_train_q75"]
-
-            def _action_tag(row):
-                if row["shortage"] > 0:
-                    return f"BƠM GẤP +{int(row['shortage'])} xe"
-                if row["weathersit_clean"] >= 3:
-                    return "Cảnh báo mưa (giảm cầu)"
-                if row["pred_total"] >= peak_thr:
-                    return "Giờ cao điểm (Trực sẵn)"
-                if row["pred_total"] <= 70:
-                    return "Khung bảo dưỡng / Sạc xe"
-                return "Vận hành bình thường"
-
-            df_fc["hanh_dong"] = df_fc.apply(_action_tag, axis=1)
-
-            # Banner trạng thái gọn gàng
-            live_badge = "🟢 LIVE GBFS + OPEN-METEO" if (w_is_live and st_is_live) else "🟡 CHẾ ĐỘ DỰ PHÒNG OFFLINE"
-            st.info(
-                f"**{live_badge}** · Cập nhật: **{st_updated}** · Thời tiết Washington D.C.: "
-                f"**{cur_w['temp_c']:.1f}°C**, ẩm **{cur_w['hum_pct']:.0f}%**, gió **{cur_w['windspeed_kmh']:.1f} km/h** "
-                f"(*{cur_w['weather_label']}*) · Tổng mạng lưới: **{len(df_st):,} trạm hoạt động**."
+        with st.expander("Cấu hình quy mô đội xe Hà Nội (TNGo) & hiệu chỉnh chất lượng không khí", expanded=False):
+            sc1, sc2, sc3 = st.columns(3)
+            hn_fleet_size = sc1.slider(
+                "Quy mô đội xe Hà Nội (xe, TNGo ~1.000 xe)",
+                min_value=500,
+                max_value=3500,
+                value=1000,
+                step=100,
+            )
+            hn_hourly_cap = sc2.slider(
+                "Công suất đáp ứng tối đa (xe/giờ)",
+                min_value=60,
+                max_value=500,
+                value=160,
+                step=10,
+            )
+            apply_aqi_adj = sc3.toggle(
+                "Áp dụng hiệu chỉnh suy giảm cầu khi PM2.5/AQI xấu",
+                value=True,
+                key="hn_aqi_adj",
+            )
+            st.caption(
+                "Phương pháp học chuyển giao (Transfer Scaling): Mô hình Random Forest tách Casual + Registered "
+                "được huấn luyện từ Capital Bikeshare (~3.300 xe, 2012), quy đổi tuyến tính theo quy mô đội xe Hà Nội "
+                f"({hn_fleet_size:,} xe ≈ {hn_fleet_size/3300*100:.0f}% quy mô gốc) và hiệu chỉnh theo chỉ số bụi mịn US AQI thực tế tại Hà Nội."
             )
 
-            # 4 Thẻ KPI vận hành trực tiếp
-            tot_bikes = int(df_st["num_bikes_available"].sum())
-            tot_ebikes = int(df_st["num_ebikes_available"].sum())
-            tot_classic = int(df_st["classic_bikes"].sum())
-            tot_cap = int(df_st["capacity"].sum())
-            n_empty = int((df_st["num_bikes_available"] <= low_bike_thr).sum())
-            n_full = int((df_st["num_docks_available"] <= low_dock_thr).sum())
-            next_peak_row = df_fc.loc[int(df_fc["pred_total"].idxmax())]
+        with st.spinner(f"Đang tải dữ liệu Thời tiết & Không khí (PM2.5/AQI) trực tiếp tại {zone_sel}..."):
+            df_w48, cur_hn, is_live = get_hanoi_live_cached(zone_sel)
 
-            lk1, lk2, lk3, lk4 = st.columns(4)
-            with lk1:
-                st.markdown(
-                    render_kpi_card(
-                        "Xe sẵn sàng toàn mạng",
-                        f"{tot_bikes:,}",
-                        "xe",
-                        f"{tot_bikes/max(tot_cap,1)*100:.0f}% bến",
-                        "#10b981",
-                        "rgba(16,185,129,0.15)",
-                        "🚲",
-                        "rgba(16,185,129,0.15)",
-                        f"<b>{tot_classic:,}</b> xe cơ · <b>{tot_ebikes:,}</b> xe điện (e-bike)",
-                        t["glow_green"],
-                    ),
-                    unsafe_allow_html=True,
-                )
-            with lk2:
-                st.markdown(
-                    render_kpi_card(
-                        "Trạm CẠN XE (Báo động)",
-                        f"{n_empty}",
-                        "trạm",
-                        f"{n_empty/max(len(df_st),1)*100:.1f}%",
-                        "#ef4444",
-                        "rgba(239,68,68,0.15)",
-                        "🚨",
-                        "rgba(239,68,68,0.15)",
-                        f"Còn ≤ <b>{low_bike_thr}</b> xe · Đang mất khách nếu không bơm",
-                        t["glow_red"],
-                    ),
-                    unsafe_allow_html=True,
-                )
-            with lk3:
-                st.markdown(
-                    render_kpi_card(
-                        "Trạm ĐẦY BẾN (Nguồn rút)",
-                        f"{n_full}",
-                        "trạm",
-                        f"{n_full/max(len(df_st),1)*100:.1f}%",
-                        "#8b5cf6",
-                        "rgba(139,92,246,0.15)",
-                        "🅿️",
-                        "rgba(139,92,246,0.15)",
-                        f"Còn ≤ <b>{low_dock_thr}</b> chỗ trả xe · Cần giải tỏa bến",
-                        t["glow_purple"],
-                    ),
-                    unsafe_allow_html=True,
-                )
-            with lk4:
-                st.markdown(
-                    render_kpi_card(
-                        "Đỉnh dự báo 48h tới",
-                        f"{int(next_peak_row['pred_total'])}",
-                        "lượt/h",
-                        next_peak_row["datetime"].strftime("%d/%m %Hh"),
-                        "#3b82f6",
-                        "rgba(59,130,246,0.15)",
-                        "⚡",
-                        "rgba(59,130,246,0.15)",
-                        f"Thời tiết {next_peak_row['temp_c']:.1f}°C · <b>{next_peak_row['hanh_dong']}</b>",
-                        t["glow_blue"],
-                    ),
-                    unsafe_allow_html=True,
-                )
+        scale_ratio = hn_fleet_size / 3300.0
+        X_hn_48 = build_model_features_from_weather(df_w48)
+        raw_cas = np.clip(rf_casual.predict(X_hn_48), 0, None) * scale_ratio
+        raw_reg = np.clip(rf_registered.predict(X_hn_48), 0, None) * scale_ratio
+        aqi_mult = df_w48["aqi_factor"].values if apply_aqi_adj else np.ones(len(df_w48))
 
-            plan_df, dispatch_routes = generate_rebalancing_plan(
-                df_st,
-                low_bike_thr=low_bike_thr,
-                low_dock_thr=low_dock_thr,
-                n_trucks=n_trucks,
-                truck_capacity=truck_cap,
-                max_distance_km=5.0,
+        df_fc = df_w48.copy()
+        df_fc["pred_casual"] = np.round(raw_cas * aqi_mult, 0).astype(int)
+        df_fc["pred_registered"] = np.round(raw_reg * aqi_mult, 0).astype(int)
+        df_fc["pred_total"] = df_fc["pred_casual"] + df_fc["pred_registered"]
+        df_fc["shortage"] = np.maximum(df_fc["pred_total"] - hn_hourly_cap, 0)
+        hn_peak_thr = mod_sum["split_info"]["peak_threshold_train_q75"] * scale_ratio
+
+        def _hn_action(row):
+            if row["shortage"] > 0:
+                return f"BƠM GẤP +{int(row['shortage'])} xe"
+            if row["weathersit_clean"] >= 3 or row["rain_prob"] >= 60:
+                return "Cảnh báo mưa (Giảm cầu / Che xe)"
+            if row["us_aqi"] >= 151:
+                return "Ô nhiễm PM2.5 cao (Đẩy lịch bảo dưỡng)"
+            if row["pred_total"] >= hn_peak_thr:
+                return "Cao điểm (Bổ sung xe điểm nóng)"
+            if row["pred_total"] <= max(20, int(hn_peak_thr * 0.25)):
+                return "Khung thấp điểm (Bảo dưỡng / Gom xe)"
+            return "Vận hành bình thường"
+
+        df_fc["hanh_dong"] = df_fc.apply(_hn_action, axis=1)
+
+        live_badge = "🟢 LIVE REALTIME HÀ NỘI" if is_live else "🟡 DỰ PHÒNG OFFLINE"
+        st.info(
+            f"**{live_badge}** · **{zone_sel}** · Cập nhật lúc **{cur_hn['time']}** (Giờ Việt Nam) · "
+            f"Nguồn: *{cur_hn['source']}*."
+        )
+
+        # 4 Thẻ KPI Realtime Hà Nội ngay lúc này
+        now_row = df_fc.iloc[0]
+        peak_row = df_fc.loc[int(df_fc["pred_total"].idxmax())]
+        aqi_col = cur_hn["aqi_color"]
+        aqi_bg = f"rgba({int(aqi_col[1:3],16)},{int(aqi_col[3:5],16)},{int(aqi_col[5:7],16)},0.15)"
+
+        hk1, hk2, hk3, hk4 = st.columns(4)
+        with hk1:
+            st.markdown(
+                render_kpi_card(
+                    "Thời tiết Hà Nội hiện tại",
+                    f"{cur_hn['temp_c']:.1f}",
+                    "°C",
+                    cur_hn["weather_label"],
+                    "#3b82f6",
+                    "rgba(59,130,246,0.15)",
+                    "🌤️",
+                    "rgba(59,130,246,0.15)",
+                    f"Độ ẩm <b>{cur_hn['hum_pct']:.0f}%</b> · Gió <b>{cur_hn['windspeed_kmh']:.1f} km/h</b>",
+                    t["glow_blue"],
+                ),
+                unsafe_allow_html=True,
+            )
+        with hk2:
+            st.markdown(
+                render_kpi_card(
+                    "Không khí Hà Nội (US AQI)",
+                    f"{cur_hn['us_aqi']}",
+                    "AQI",
+                    cur_hn["aqi_label"],
+                    aqi_col,
+                    aqi_bg,
+                    "🌫️",
+                    aqi_bg,
+                    f"Bụi mịn PM2.5: <b>{cur_hn['pm2_5']:.1f} µg/m³</b> (hệ số cầu ×{cur_hn['aqi_factor']:.2f})",
+                    t["glow_red"] if cur_hn["us_aqi"] >= 151 else t["glow_green"],
+                ),
+                unsafe_allow_html=True,
+            )
+        with hk3:
+            st.markdown(
+                render_kpi_card(
+                    "Dự báo giờ hiện tại",
+                    f"{int(now_row['pred_total'])}",
+                    "lượt/h",
+                    "CAO ĐIỂM" if now_row["pred_total"] >= hn_peak_thr else "ỔN ĐỊNH",
+                    "#ef4444" if now_row["pred_total"] >= hn_peak_thr else "#10b981",
+                    "rgba(239,68,68,0.15)" if now_row["pred_total"] >= hn_peak_thr else "rgba(16,185,129,0.15)",
+                    "🚲",
+                    "rgba(16,185,129,0.15)",
+                    f"Đi làm: <b>{int(now_row['pred_registered'])}</b> · Vãng lai: <b>{int(now_row['pred_casual'])}</b> (quy mô {hn_fleet_size:,} xe)",
+                    t["glow_green"],
+                ),
+                unsafe_allow_html=True,
+            )
+        with hk4:
+            st.markdown(
+                render_kpi_card(
+                    "Đỉnh nhu cầu 48h tới",
+                    f"{int(peak_row['pred_total'])}",
+                    "lượt/h",
+                    peak_row["datetime"].strftime("%d/%m %Hh"),
+                    "#8b5cf6",
+                    "rgba(139,92,246,0.15)",
+                    "⚡",
+                    "rgba(139,92,246,0.15)",
+                    f"Dự báo {peak_row['temp_c']:.1f}°C · AQI {int(peak_row['us_aqi'])} · <b>{peak_row['hanh_dong']}</b>",
+                    t["glow_purple"],
+                ),
+                unsafe_allow_html=True,
             )
 
-            live_t1, live_t2, live_t3 = st.tabs(
-                [
-                    "Bản đồ & Tra cứu Trạm (Station Inspector)",
-                    "Ưu tiên Điều phối & Lệnh Xe tải",
-                    "Dự báo Nhu cầu 48 Giờ tới (Open-Meteo + RF)",
-                ]
+        hn_t1, hn_t2 = st.tabs(
+            [
+                "Dự báo Nhu cầu & Không khí PM2.5/AQI 48 Giờ tới",
+                "Bản tin Điều phối & Phân bổ Khu vực Trọng điểm Hà Nội",
+            ]
+        )
+
+        with hn_t1:
+            fig_hn_fc = make_subplots(specs=[[{"secondary_y": True}]])
+            fig_hn_fc.add_trace(
+                go.Bar(
+                    x=df_fc["datetime"],
+                    y=df_fc["pred_registered"],
+                    name="Khách đi làm / Thường xuyên",
+                    marker_color="rgba(59,130,246,0.78)",
+                ),
+                secondary_y=False,
             )
+            fig_hn_fc.add_trace(
+                go.Bar(
+                    x=df_fc["datetime"],
+                    y=df_fc["pred_casual"],
+                    name="Khách dạo phố / Vãng lai",
+                    marker_color="rgba(245,158,11,0.82)",
+                ),
+                secondary_y=False,
+            )
+            fig_hn_fc.add_trace(
+                go.Scatter(
+                    x=df_fc["datetime"],
+                    y=df_fc["temp_c"],
+                    mode="lines+markers",
+                    name="Nhiệt độ Hà Nội (°C)",
+                    line=dict(color="#10b981", width=2.3),
+                ),
+                secondary_y=True,
+            )
+            fig_hn_fc.add_hline(
+                y=hn_hourly_cap,
+                line_dash="dash",
+                line_color="#ef4444",
+                line_width=2.1,
+                annotation_text=f"Công suất đáp ứng ({hn_hourly_cap} xe/h)",
+                secondary_y=False,
+            )
+            fig_hn_fc.update_layout(
+                barmode="stack",
+                title=f"Dự báo nhu cầu thuê xe 48 giờ tới tại {zone_sel} (Quy mô {hn_fleet_size:,} xe)",
+            )
+            fig_hn_fc.update_xaxes(title_text="Thời gian (Giờ Việt Nam)")
+            fig_hn_fc.update_yaxes(title_text="Lượt thuê dự báo (lượt/giờ)", secondary_y=False)
+            fig_hn_fc.update_yaxes(title_text="Nhiệt độ (°C)", secondary_y=True)
+            st.plotly_chart(style_plotly(fig_hn_fc, t, height=380), use_container_width=True)
 
-            with live_t1:
-                m_top1, m_top2 = st.columns([3, 1.2])
-                with m_top1:
-                    st_filter = st.pills(
-                        "Lọc trạng thái trạm trên bản đồ",
-                        options=["Cạn xe (Cần bơm gấp)", "Sắp cạn (Theo dõi)", "Ổn định", "Đầy bến (Cần rút xe)"],
-                        default=["Cạn xe (Cần bơm gấp)", "Sắp cạn (Theo dõi)", "Ổn định", "Đầy bến (Cần rút xe)"],
-                        selection_mode="multi",
-                        key="live_st_flt",
-                    )
-                with m_top2:
-                    st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
-                    show_routes = st.checkbox("Hiện tuyến xe tải (≤ 5 km)", value=True, key="live_show_routes")
+            # Biểu đồ diễn biến Bụi mịn PM2.5 / US AQI & Xác suất mưa 48h tại Hà Nội
+            fig_aq = make_subplots(specs=[[{"secondary_y": True}]])
+            fig_aq.add_trace(
+                go.Scatter(
+                    x=df_fc["datetime"],
+                    y=df_fc["us_aqi"],
+                    mode="lines+markers",
+                    name="Chỉ số US AQI",
+                    line=dict(color="#ef4444", width=2.5),
+                    fill="tozeroy",
+                    fillcolor="rgba(239,68,68,0.12)",
+                ),
+                secondary_y=False,
+            )
+            fig_aq.add_trace(
+                go.Scatter(
+                    x=df_fc["datetime"],
+                    y=df_fc["pm2_5"],
+                    mode="lines",
+                    name="Bụi mịn PM2.5 (µg/m³)",
+                    line=dict(color="#f59e0b", width=2.0, dash="dot"),
+                ),
+                secondary_y=False,
+            )
+            fig_aq.add_trace(
+                go.Bar(
+                    x=df_fc["datetime"],
+                    y=df_fc["rain_prob"],
+                    name="Xác suất mưa (%)",
+                    marker_color="rgba(59,130,246,0.35)",
+                ),
+                secondary_y=True,
+            )
+            fig_aq.add_hline(
+                y=150,
+                line_dash="dash",
+                line_color="#ef4444",
+                annotation_text="Ngưỡng AQI 150 (Xấu - Hạn chế vận động ngoài trời)",
+                secondary_y=False,
+            )
+            fig_aq.update_layout(
+                title=f"Diễn biến Bụi mịn PM2.5, US AQI & Xác suất mưa 48 giờ tới tại {zone_sel}",
+            )
+            fig_aq.update_xaxes(title_text="Thời gian (Giờ Việt Nam)")
+            fig_aq.update_yaxes(title_text="US AQI / PM2.5 (µg/m³)", secondary_y=False)
+            fig_aq.update_yaxes(title_text="Xác suất mưa (%)", range=[0, 100], secondary_y=True)
+            st.plotly_chart(style_plotly(fig_aq, t, height=340), use_container_width=True)
 
-                df_map = df_st[df_st["trang_thai"].isin(st_filter or [])]
-                if not df_map.empty:
-                    cfg_city = CITIES[city_sel]
-                    fig_map = px.scatter_map(
-                        df_map,
-                        lat="lat",
-                        lon="lon",
-                        color="trang_thai",
-                        size="capacity",
-                        size_max=13,
-                        zoom=11.8,
-                        center=dict(lat=cfg_city["lat"], lon=cfg_city["lon"]),
-                        hover_name="name",
-                        hover_data={
-                            "num_bikes_available": True,
-                            "classic_bikes": True,
-                            "num_ebikes_available": True,
-                            "num_docks_available": True,
-                            "fill_pct": True,
-                            "lat": False,
-                            "lon": False,
-                        },
-                        labels={
-                            "trang_thai": "Trạng thái",
-                            "num_bikes_available": "Tổng xe sẵn sàng",
-                            "classic_bikes": "Xe đạp cơ",
-                            "num_ebikes_available": "Xe điện (e-bike)",
-                            "num_docks_available": "Chỗ đỗ trống",
-                            "fill_pct": "Tỉ lệ đầy (%)",
-                        },
-                        color_discrete_map={
-                            "Cạn xe (Cần bơm gấp)": "#ef4444",
-                            "Sắp cạn (Theo dõi)": "#f59e0b",
-                            "Ổn định": "#10b981",
-                            "Đầy bến (Cần rút xe)": "#8b5cf6",
-                        },
-                        map_style="carto-darkmatter" if t["is_dark"] else "open-street-map",
-                        title=f"Mạng lưới {len(df_map):,} trạm Capital Bikeshare trực tiếp",
-                    )
+        with hn_t2:
+            z_cfg = HANOI_ZONES[zone_sel]
+            n_bad_aqi = int((df_fc["us_aqi"] >= 151).sum())
+            n_rain_hrs = int(((df_fc["weathersit_clean"] >= 3) | (df_fc["rain_prob"] >= 60)).sum())
+            n_short_hrs = int((df_fc["shortage"] > 0).sum())
 
-                    if show_routes and dispatch_routes:
-                        r_lats, r_lons, r_txts = [], [], []
-                        for rt in dispatch_routes:
-                            r_lats.extend([rt["src_lat"], rt["dst_lat"], None])
-                            r_lons.extend([rt["src_lon"], rt["dst_lon"], None])
-                            r_txts.extend(
-                                [
-                                    f"{rt['truck']}: Lấy {rt['move_qty']} xe tại {rt['src_name']} → {rt['dst_name']} ({rt['dist_km']} km)",
-                                    f"{rt['truck']}: Giao {rt['move_qty']} xe tới {rt['dst_name']} ({rt['dist_km']} km)",
-                                    "",
-                                ]
-                            )
-                        fig_map.add_trace(
-                            go.Scattermap(
-                                lat=r_lats,
-                                lon=r_lons,
-                                mode="lines+markers",
-                                name="Tuyến xe tải điều phối",
-                                line=dict(width=3.2, color="#38bdf8"),
-                                marker=dict(size=7, color="#38bdf8"),
-                                text=r_txts,
-                                hoverinfo="text",
-                            )
-                        )
+            advisory_html = _clean_html(
+                f"""
+                <div class="adm-card" style="margin-bottom:14px;">
+                <div class="adm-card-eyebrow">KHUYẾN NGHỊ ĐIỀU HÀNH THỰC TẾ · {zone_sel.upper()}</div>
+                <div class="adm-card-title">Phương án phân bổ xe theo đặc thù giao thông & môi trường Hà Nội 48h tới</div>
+                <div class="adm-todo-item">
+                <div>
+                <div class="adm-todo-text">Cao điểm đi làm (7–9h & 17–19h): Dồn xe về trục giao thông công cộng</div>
+                <div class="adm-todo-sub">Điểm nóng ưu tiên: <b>{z_cfg['focus_commute']}</b> · Dự kiến vượt công suất <b>{n_short_hrs}</b> khung giờ.</div>
+                </div>
+                <span class="adm-tag" style="background:rgba(59,130,246,0.15); color:#3b82f6;">ĐI LÀM</span>
+                </div>
+                <div class="adm-todo-item">
+                <div>
+                <div class="adm-todo-text">Khung dạo phố & cuối tuần (14–18h khi trời tạnh): Tăng xe khu vực hồ & công viên</div>
+                <div class="adm-todo-sub">Điểm nóng ưu tiên: <b>{z_cfg['focus_leisure']}</b>.</div>
+                </div>
+                <span class="adm-tag" style="background:rgba(16,185,129,0.15); color:#10b981;">VÃNG LAI</span>
+                </div>
+                <div class="adm-todo-item">
+                <div>
+                <div class="adm-todo-text">Ứng phó ô nhiễm không khí PM2.5/AQI & mưa tại Hà Nội</div>
+                <div class="adm-todo-sub">48h tới ghi nhận <b>{n_bad_aqi}</b> giờ AQI ≥ 151 (Xấu) và <b>{n_rain_hrs}</b> giờ có nguy cơ mưa — tận dụng để gom xe bảo dưỡng, sạc pin và phát cảnh báo sức khỏe trên app.</div>
+                </div>
+                <span class="adm-tag" style="background:rgba(239,68,68,0.15); color:#ef4444;">MÔI TRƯỜNG</span>
+                </div>
+                </div>
+                """
+            )
+            st.markdown(advisory_html, unsafe_allow_html=True)
 
-                    fig_map.update_layout(
-                        paper_bgcolor="rgba(0,0,0,0)",
-                        font=dict(family="Inter, sans-serif", color=t["text_primary"], size=13),
-                        title=dict(font=dict(color=t["text_primary"], size=15.5), x=0.01, y=0.98),
-                        margin=dict(l=0, r=0, t=44, b=0),
-                        height=470,
-                        legend=dict(
-                            orientation="h",
-                            yanchor="bottom",
-                            y=0.01,
-                            xanchor="left",
-                            x=0.01,
-                            bgcolor="rgba(15,20,34,0.82)" if t["is_dark"] else "rgba(255,255,255,0.90)",
-                            bordercolor=t["card_border"],
-                            borderwidth=1,
-                            font=dict(color=t["text_primary"], size=12),
-                        ),
-                    )
-                    st.plotly_chart(fig_map, use_container_width=True)
-
-                # Station Inspector + Live Activity Feed (2 cột thực tế)
-                ins_l, ins_r = st.columns([1.35, 1.0])
-                with ins_l:
-                    st.markdown("**Tra cứu nhanh từng trạm (Station Inspector)**")
-                    station_names = sorted(df_st["name"].tolist())
-                    default_idx = next(
-                        (i for i, nm in enumerate(station_names) if "Union Station" in nm or "Columbus Circle" in nm),
-                        0,
-                    )
-                    sel_station = st.selectbox(
-                        "Gõ hoặc chọn tên trạm để kiểm tra trực tiếp & tìm trạm lân cận",
-                        options=station_names,
-                        index=default_idx,
-                        key="live_station_inspector",
-                    )
-                    st_row = df_st[df_st["name"] == sel_station].iloc[0]
-                    cap_s = max(int(st_row["capacity"]), 1)
-                    cls_pct = st_row["classic_bikes"] / cap_s * 100.0
-                    ebk_pct = st_row["num_ebikes_available"] / cap_s * 100.0
-                    dck_pct = st_row["num_docks_available"] / cap_s * 100.0
-                    imb = float(st_row["imbalance_score"])
-                    imb_txt = f"{imb:+.0f} (Thiếu xe)" if imb < -30 else (f"{imb:+.0f} (Dư xe)" if imb > 30 else f"{imb:+.0f} (Cân bằng)")
-
-                    st.markdown(
-                        _clean_html(
-                            f"""
-                            <div class="adm-card" style="padding:16px 18px; margin-bottom:12px;">
-                            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
-                            <div style="font-weight:700; font-size:1.02rem;">{sel_station}</div>
-                            <span class="adm-pill" style="background:rgba(59,130,246,0.16); color:#60a5fa;">{st_row['trang_thai']}</span>
-                            </div>
-                            <div style="font-size:0.88rem; color:{t['text_secondary']}; margin-bottom:10px;">
-                            Xe cơ: <b>{int(st_row['classic_bikes'])}</b> · Xe điện: <b>{int(st_row['num_ebikes_available'])}</b> · Chỗ trống: <b>{int(st_row['num_docks_available'])}</b> / {cap_s} bến · Imbalance: <b>{imb_txt}</b>
-                            </div>
-                            <div style="display:flex; height:12px; border-radius:999px; overflow:hidden; background:{t['track_bg']};">
-                            <div style="width:{cls_pct:.1f}%; background:#3b82f6;" title="Xe cơ"></div>
-                            <div style="width:{ebk_pct:.1f}%; background:#10b981;" title="Xe điện"></div>
-                            <div style="width:{dck_pct:.1f}%; background:transparent;" title="Chỗ trống"></div>
-                            </div>
-                            </div>
-                            """
-                        ),
-                        unsafe_allow_html=True,
-                    )
-                    near_df = find_nearest_stations(df_st, sel_station, top_n=5)
-                    st.caption("Top 5 trạm lân cận gần nhất (hỗ trợ điều hướng khách hoặc gom xe):")
-                    st.markdown(render_html_table(near_df), unsafe_allow_html=True)
-
-                with ins_r:
-                    st.markdown("**Nhật ký biến động trực tiếp (Live Activity Feed)**")
-                    if not delta_df.empty:
-                        st.success(f"Vừa phát hiện **{len(delta_df)}** trạm có biến động thuê/trả xe so với lần quét trước:")
-                        st.markdown(render_html_table(delta_df.head(10)), unsafe_allow_html=True)
-                    else:
-                        st.caption(
-                            "Bật **Tự động cập nhật (30s)** hoặc bấm **Quét ngay** sau 30–60 giây để hệ thống "
-                            "so sánh 2 mốc thời gian thực và bắt các trạm vừa có người thuê/trả xe."
-                        )
-                        top_active = (
-                            df_st.nlargest(8, "num_ebikes_available")[
-                                ["name", "num_bikes_available", "num_ebikes_available", "num_docks_available"]
-                            ].copy()
-                        )
-                        top_active.columns = ["Trạm nhiều xe điện nhất hiện tại", "Tổng xe", "E-Bike", "Chỗ trống"]
-                        st.markdown(render_html_table(top_active), unsafe_allow_html=True)
-
-            with live_t2:
-                im1, im2 = st.columns(2)
-                with im1:
-                    fig_fill = px.histogram(
-                        df_st,
-                        x="fill_pct",
-                        nbins=20,
-                        color="trang_thai",
-                        color_discrete_map={
-                            "Cạn xe (Cần bơm gấp)": "#ef4444",
-                            "Sắp cạn (Theo dõi)": "#f59e0b",
-                            "Ổn định": "#10b981",
-                            "Đầy bến (Cần rút xe)": "#8b5cf6",
-                        },
-                        title="Phân bố tỉ lệ lấp đầy bến trên toàn bộ mạng lưới trạm hiện tại",
-                        labels={"fill_pct": "Tỉ lệ xe có sẵn tại bến (%)", "count": "Số trạm", "trang_thai": "Trạng thái"},
-                    )
-                    st.plotly_chart(style_plotly(fig_fill, t, height=340), use_container_width=True)
-                with im2:
-                    worst_imb = pd.concat(
-                        [df_st.nsmallest(6, "imbalance_score"), df_st.nlargest(6, "imbalance_score")]
-                    ).sort_values("imbalance_score")
-                    fig_imb = px.bar(
-                        worst_imb,
-                        x="imbalance_score",
-                        y="name",
-                        orientation="h",
-                        color="imbalance_score",
-                        color_continuous_scale="RdBu",
-                        title="Top 12 trạm mất cân bằng nghiêm trọng nhất (-100: Cạn sạch, +100: Đầy cứng)",
-                        labels={"imbalance_score": "Điểm mất cân bằng", "name": "Trạm"},
-                    )
-                    st.plotly_chart(style_plotly(fig_imb, t, height=340), use_container_width=True)
-
-                pl_l, pl_r = st.columns([3, 1])
-                pl_l.markdown(
-                    f"**Lệnh điều phối xe tải tự động (Haversine Nearest-Neighbor · bán kính ≤ 5 km · {len(plan_df)} tuyến ưu tiên)**"
-                )
-                if not plan_df.empty:
-                    pl_r.download_button(
-                        "Xuất lệnh cho tài xế (.csv)",
-                        data=plan_df.to_csv(index=False).encode("utf-8-sig"),
-                        file_name="lenh_dieu_phoi_xe_tai_realtime.csv",
-                        mime="text/csv",
-                        use_container_width=True,
-                    )
-                    st.markdown(render_html_table(plan_df), unsafe_allow_html=True)
-                else:
-                    st.success("Mạng lưới hiện đang cân bằng tốt — chưa có trạm nào cần điều phối xe tải khẩn cấp.")
-
-            with live_t3:
-                fig_48 = make_subplots(specs=[[{"secondary_y": True}]])
-                fig_48.add_trace(
-                    go.Bar(
-                        x=df_fc["datetime"],
-                        y=df_fc["pred_registered"],
-                        name="Khách đăng ký (dự báo)",
-                        marker_color="rgba(59,130,246,0.75)",
-                    ),
-                    secondary_y=False,
-                )
-                fig_48.add_trace(
-                    go.Bar(
-                        x=df_fc["datetime"],
-                        y=df_fc["pred_casual"],
-                        name="Khách vãng lai (dự báo)",
-                        marker_color="rgba(245,158,11,0.82)",
-                    ),
-                    secondary_y=False,
-                )
-                fig_48.add_trace(
-                    go.Scatter(
-                        x=df_fc["datetime"],
-                        y=df_fc["temp_c"],
-                        mode="lines+markers",
-                        name="Nhiệt độ thực tế (°C)",
-                        line=dict(color="#10b981", width=2.3),
-                    ),
-                    secondary_y=True,
-                )
-                fig_48.add_hline(
-                    y=live_fleet_cap,
-                    line_dash="dash",
-                    line_color="#ef4444",
-                    line_width=2.2,
-                    annotation_text=f"Công suất đội xe ({live_fleet_cap} xe/h)",
-                    secondary_y=False,
-                )
-                fig_48.update_layout(
-                    barmode="stack",
-                    title="Dự báo nhu cầu thuê xe 48 giờ tương lai tại Washington D.C. (Open-Meteo Live + RF tách Casual/Reg)",
-                )
-                fig_48.update_xaxes(title_text="Thời gian (48 giờ tới)")
-                fig_48.update_yaxes(title_text="Lượt thuê dự báo (xe/giờ)", secondary_y=False)
-                fig_48.update_yaxes(title_text="Nhiệt độ (°C)", secondary_y=True)
-                st.plotly_chart(style_plotly(fig_48, t, height=380), use_container_width=True)
-
-                only_action = st.checkbox(
-                    "Chỉ hiển thị các khung giờ cần hành động (Cao điểm / Bơm xe / Bảo dưỡng / Mưa)",
-                    value=True,
-                    key="live_only_action",
-                )
-                fc_disp = df_fc[df_fc["hanh_dong"] != "Vận hành bình thường"] if only_action else df_fc
-                fc_tbl = fc_disp[
-                    ["datetime", "temp_c", "hum_pct", "weather_label", "pred_registered", "pred_casual", "pred_total", "hanh_dong"]
-                ].copy()
-                fc_tbl["datetime"] = fc_tbl["datetime"].dt.strftime("%d/%m %H:%M")
-                fc_tbl["temp_c"] = fc_tbl["temp_c"].round(1)
-                fc_tbl["hum_pct"] = fc_tbl["hum_pct"].round(0).astype(int)
-                fc_tbl.columns = [
-                    "Thời điểm",
-                    "Nhiệt độ (°C)",
-                    "Độ ẩm (%)",
-                    "Thời tiết",
-                    "Khách ĐK",
-                    "Vãng lai",
-                    "Tổng dự báo",
-                    "Khuyến nghị vận hành",
-                ]
-                fc_l, fc_r = st.columns([3, 1])
-                fc_l.markdown(f"**Lịch trực & Khuyến nghị vận hành 48 giờ tới ({len(fc_tbl)} khung giờ)**")
-                fc_r.download_button(
-                    "Tải lịch trực 48h (.csv)",
-                    data=fc_tbl.to_csv(index=False).encode("utf-8-sig"),
-                    file_name="lich_truc_dieu_phoi_48h.csv",
-                    mime="text/csv",
-                    use_container_width=True,
-                )
-                st.markdown(render_html_table(fc_tbl.head(24)), unsafe_allow_html=True)
-
-        if auto_stream and hasattr(st, "fragment"):
-            @st.fragment(run_every=30)
-            def _live_stream_fragment():
-                get_live_stations_cached.clear()
-                _render_live_console()
-
-            _live_stream_fragment()
-        else:
-            _render_live_console()
+            only_act = st.checkbox(
+                "Chỉ hiển thị các khung giờ cần hành động (Cao điểm / Bơm xe / Ô nhiễm PM2.5 / Mưa / Bảo dưỡng)",
+                value=True,
+                key="hn_only_action",
+            )
+            fc_disp = df_fc[df_fc["hanh_dong"] != "Vận hành bình thường"] if only_act else df_fc
+            fc_tbl = fc_disp[
+                ["datetime", "temp_c", "rain_prob", "pm2_5", "us_aqi", "pred_registered", "pred_casual", "pred_total", "hanh_dong"]
+            ].copy()
+            fc_tbl["datetime"] = fc_tbl["datetime"].dt.strftime("%d/%m %H:%M")
+            fc_tbl["temp_c"] = fc_tbl["temp_c"].round(1)
+            fc_tbl["rain_prob"] = fc_tbl["rain_prob"].round(0).astype(int).map(lambda v: f"{v}%")
+            fc_tbl["pm2_5"] = fc_tbl["pm2_5"].round(1)
+            fc_tbl["us_aqi"] = fc_tbl["us_aqi"].round(0).astype(int)
+            fc_tbl.columns = [
+                "Thời điểm (VN)",
+                "Nhiệt độ (°C)",
+                "Mưa (%)",
+                "PM2.5",
+                "US AQI",
+                "Đi làm",
+                "Vãng lai",
+                "Tổng dự báo",
+                "Khuyến nghị vận hành",
+            ]
+            fc_l, fc_r = st.columns([3, 1])
+            fc_l.markdown(f"**Lịch điều phối 48 giờ tới tại {zone_sel} ({len(fc_tbl)} khung giờ)**")
+            fc_r.download_button(
+                "Tải lịch điều phối Hà Nội (.csv)",
+                data=fc_tbl.to_csv(index=False).encode("utf-8-sig"),
+                file_name="lich_dieu_phoi_ha_noi_48h.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
+            st.markdown(render_html_table(fc_tbl.head(24)), unsafe_allow_html=True)
 
     # =========================================================================
     # PAGE 3: BIỂU ĐỒ & THỜI TIẾT (CÂU HỎI 1)
