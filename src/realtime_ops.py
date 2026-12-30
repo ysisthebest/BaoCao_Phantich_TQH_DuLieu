@@ -1,10 +1,6 @@
 """
-Module Ứng dụng Realtime tại Hà Nội cho đề tài PT05 (Xe đạp công cộng).
-- Nguồn 1 (Live thật 100%, miễn phí): Open-Meteo Forecast API (nhiệt độ, độ ẩm, gió, mưa 48h tới tại Hà Nội).
-- Nguồn 2 (Live thật 100%, miễn phí): Open-Meteo Air Quality API (bụi mịn PM2.5 & chỉ số US AQI 48h tới tại Hà Nội).
-- Kết hợp mô hình Random Forest tách Casual + Registered đã huấn luyện từ bộ UCI (học chuyển giao
-  có quy đổi quy mô đội xe Hà Nội ~1.000 xe / 79 trạm TNGo + hệ số điều chỉnh chất lượng không khí PM2.5/AQI).
-- Tự động dự phòng Offline nếu phòng thi không có Internet.
+Lấy dữ liệu thời tiết và chất lượng không khí 48 giờ tới cho Hà Nội (Open-Meteo)
+và chuẩn bị đặc trưng đầu vào cho mô hình dự báo nhu cầu xe đạp công cộng.
 """
 
 from __future__ import annotations
@@ -17,72 +13,59 @@ from typing import Any, Dict, Tuple
 import numpy as np
 import pandas as pd
 
-HANOI_ZONES: Dict[str, Dict[str, Any]] = {
-    "Toàn TP. Hà Nội (Trung tâm)": {
-        "lat": 21.0285,
-        "lon": 105.8542,
-        "focus_commute": "Ga Metro Cát Linh – Hà Đông, Cầu Giấy, Ba Đình, khu văn phòng",
-        "focus_leisure": "Hồ Hoàn Kiếm, Hồ Tây, Công viên Thống Nhất",
-    },
-    "Cầu Giấy – ĐH Điện Lực (Hoàng Quốc Việt)": {
-        "lat": 21.0464,
-        "lon": 105.7852,
-        "focus_commute": "Cụm ĐH Điện Lực – ĐHQGHN – Ga Metro Cầu Giấy – Duy Tân",
-        "focus_leisure": "Công viên Nghĩa Đô, Công viên Cầu Giấy, Hồ Tây phía Nam",
-    },
-    "Hoàn Kiếm – Phố cổ & Hồ Gươm": {
-        "lat": 21.0287,
-        "lon": 105.8524,
-        "focus_commute": "Tràng Tiền, Lý Thường Kiệt, Ga Hà Nội, Trần Hưng Đạo",
-        "focus_leisure": "Phố đi bộ Hồ Hoàn Kiếm, Nhà Hát Lớn, Vườn hoa Lý Thái Tổ",
-    },
-    "Tây Hồ – Trục ven Hồ Tây": {
-        "lat": 21.0583,
-        "lon": 105.8235,
-        "focus_commute": "Lạc Long Quân, Thụy Khuê, Võ Chí Công",
-        "focus_leisure": "Đường Thanh Niên, Trích Sài, Quảng An, Phủ Tây Hồ",
-    },
-    "Đống Đa – Hai Bà Trưng": {
-        "lat": 21.0124,
-        "lon": 105.8400,
-        "focus_commute": "Ga Cát Linh, Thái Hà, ĐH Bách Khoa – Xây Dựng – KTQD",
-        "focus_leisure": "Công viên Thống Nhất, Hồ Thiền Quang, Hồ Đắc Di",
-    },
+# Tọa độ trung tâm Hà Nội
+HANOI_LAT = 21.0285
+HANOI_LON = 105.8542
+
+# Quy mô đội xe Capital Bikeshare năm 2012 (~1.900 xe theo MobilityLab / Wikipedia)
+CAPITAL_BIKESHARE_2012_FLEET = 1900.0
+
+# Quy mô đội xe TNGo Hà Nội công bố khi khai trương năm 2023 (1.000 xe, 79 trạm)
+TNGO_HANOI_2023_FLEET = 1000
+
+# Ngày lễ dương lịch cố định tại Việt Nam (tháng, ngày)
+VN_FIXED_HOLIDAYS = {
+    (1, 1),   # Tết Dương lịch
+    (4, 30),  # Ngày Giải phóng miền Nam
+    (5, 1),   # Quốc tế Lao động
+    (9, 2),   # Quốc khánh
 }
 
 
 def _fetch_json(url: str, timeout: int = 8) -> dict:
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "BikeSharePT05-HanoiOps/1.0"},
+        headers={"User-Agent": "BikeSharePT05-HanoiForecast/1.0"},
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
 def map_wmo_to_weathersit(wmo_code: int) -> Tuple[int, str]:
-    """Quy đổi mã thời tiết chuẩn WMO sang thang weathersit_clean (1, 2, 3) của mô hình UCI."""
+    """Quy đổi mã thời tiết WMO sang thang weathersit_clean (1, 2, 3) của bộ UCI."""
     if wmo_code in (0, 1):
-        return 1, "Quang đãng / Ít mây"
+        return 1, "Quang đãng"
     if wmo_code in (2, 3, 45, 48):
-        return 2, "Nhiều mây / Sương mù"
-    return 3, "Mưa / Mưa rào / Giông"
+        return 2, "Nhiều mây"
+    return 3, "Có mưa"
 
 
-def classify_aqi(us_aqi: float) -> Tuple[str, str, float]:
+def classify_aqi(us_aqi: float | None) -> Tuple[str, str, float]:
     """
-    Phân loại mức chất lượng không khí theo chuẩn US AQI và hệ số ảnh hưởng tới nhu cầu đạp xe ngoài trời.
-    Trả về: (nhãn tiếng Việt, mã màu hex, hệ số điều chỉnh nhu cầu).
+    Phân loại US AQI và hệ số giảm cầu giả định do nhóm tự chọn (chưa có nguồn thực nghiệm).
+    Trả về: (nhãn, mã màu, hệ số nhân).
     """
+    if us_aqi is None or (isinstance(us_aqi, float) and np.isnan(us_aqi)):
+        return "Không có dữ liệu", "#64748b", 1.00
     if us_aqi <= 50:
         return "Tốt", "#10b981", 1.00
     if us_aqi <= 100:
         return "Trung bình", "#3b82f6", 0.96
     if us_aqi <= 150:
-        return "Kém (Nhạy cảm)", "#f59e0b", 0.88
+        return "Kém", "#d97706", 0.88
     if us_aqi <= 200:
-        return "Xấu (Ô nhiễm)", "#ef4444", 0.76
-    return "Rất xấu (Nguy hại)", "#991b1b", 0.62
+        return "Xấu", "#dc2626", 0.76
+    return "Rất xấu", "#991b1b", 0.62
 
 
 def _month_to_season(month: int) -> int:
@@ -95,22 +78,21 @@ def _month_to_season(month: int) -> int:
     return 4
 
 
-def fetch_hanoi_realtime_48h(zone_key: str) -> Tuple[pd.DataFrame, Dict[str, Any], bool]:
+def fetch_hanoi_forecast_48h() -> Tuple[pd.DataFrame, Dict[str, Any]]:
     """
-    Lấy đồng thời Thời tiết thật + Bụi mịn PM2.5 / US AQI thật tại Hà Nội cho 48 giờ tương lai.
-    Trả về: (df_48h, current_info, is_live).
+    Tải dự báo thời tiết và chất lượng không khí 48 giờ tới cho Hà Nội từ Open-Meteo.
+    Tách rõ trạng thái weather_live và aqi_live; không điền số giả khi API không khí lỗi.
     """
-    cfg = HANOI_ZONES[zone_key]
     w_url = (
         f"https://api.open-meteo.com/v1/forecast?"
-        f"latitude={cfg['lat']}&longitude={cfg['lon']}"
+        f"latitude={HANOI_LAT}&longitude={HANOI_LON}"
         f"&hourly=temperature_2m,relative_humidity_2m,wind_speed_10m,precipitation_probability,weather_code"
         f"&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code"
         f"&forecast_days=3&timezone=Asia%2FBangkok"
     )
     aq_url = (
         f"https://air-quality-api.open-meteo.com/v1/air-quality?"
-        f"latitude={cfg['lat']}&longitude={cfg['lon']}"
+        f"latitude={HANOI_LAT}&longitude={HANOI_LON}"
         f"&hourly=pm2_5,us_aqi&current=pm2_5,us_aqi"
         f"&forecast_days=3&timezone=Asia%2FBangkok"
     )
@@ -129,10 +111,10 @@ def fetch_hanoi_realtime_48h(zone_key: str) -> Tuple[pd.DataFrame, Dict[str, Any
             }
         )
 
-        # Lấy thêm chất lượng không khí PM2.5 / US AQI
+        # Lấy dữ liệu không khí tách biệt; nếu lỗi thì để NaN thay vì bịa số
         aq_live = False
-        cur_pm25 = 45.0
-        cur_aqi = 120.0
+        cur_pm25: float | None = None
+        cur_aqi: float | None = None
         try:
             aq_raw = _fetch_json(aq_url, timeout=8)
             hr_aq = aq_raw["hourly"]
@@ -151,11 +133,8 @@ def fetch_hanoi_realtime_48h(zone_key: str) -> Tuple[pd.DataFrame, Dict[str, Any
                 cur_aqi = float(cur_aq["us_aqi"])
             aq_live = True
         except Exception:
-            df_w["pm2_5"] = cur_pm25
-            df_w["us_aqi"] = cur_aqi
-
-        df_w["pm2_5"] = df_w["pm2_5"].ffill().bfill().fillna(cur_pm25)
-        df_w["us_aqi"] = df_w["us_aqi"].ffill().bfill().fillna(cur_aqi)
+            df_w["pm2_5"] = np.nan
+            df_w["us_aqi"] = np.nan
 
         cur = w_raw.get("current", {})
         cur_time_str = cur.get("time")
@@ -169,91 +148,93 @@ def fetch_hanoi_realtime_48h(zone_key: str) -> Tuple[pd.DataFrame, Dict[str, Any
         df_w["weathersit_clean"] = [m[0] for m in mapped]
         df_w["weather_label"] = [m[1] for m in mapped]
 
-        aqi_info = df_w["us_aqi"].map(classify_aqi)
+        aqi_info = [classify_aqi(v) for v in df_w["us_aqi"]]
         df_w["aqi_label"] = [a[0] for a in aqi_info]
         df_w["aqi_factor"] = [a[2] for a in aqi_info]
 
         cur_wmo = int(cur.get("weather_code", df_w["wmo_code"].iloc[0]))
         cur_ws, cur_wlbl = map_wmo_to_weathersit(cur_wmo)
         cur_aqi_lbl, cur_aqi_col, cur_aqi_fac = classify_aqi(cur_aqi)
+        cur_dt = pd.to_datetime(cur_time_str) if cur_time_str else df_w["datetime"].iloc[0]
 
         current_info = {
-            "zone": zone_key,
-            "time": cur_time_str or df_w["datetime"].iloc[0].strftime("%Y-%m-%d %H:%M"),
+            "time_display": cur_dt.strftime("%H:%M ngày %d/%m/%Y"),
             "temp_c": float(cur.get("temperature_2m", df_w["temp_c"].iloc[0])),
             "hum_pct": float(cur.get("relative_humidity_2m", df_w["hum_pct"].iloc[0])),
             "windspeed_kmh": float(cur.get("wind_speed_10m", df_w["windspeed_kmh"].iloc[0])),
             "weathersit_clean": cur_ws,
             "weather_label": cur_wlbl,
-            "pm2_5": round(cur_pm25, 1),
-            "us_aqi": int(round(cur_aqi)),
+            "pm2_5": round(cur_pm25, 1) if cur_pm25 is not None else None,
+            "us_aqi": int(round(cur_aqi)) if cur_aqi is not None else None,
             "aqi_label": cur_aqi_lbl,
             "aqi_color": cur_aqi_col,
             "aqi_factor": cur_aqi_fac,
+            "weather_live": True,
             "aq_live": aq_live,
-            "source": "Open-Meteo Weather + Air Quality Live API",
         }
-        return df_w, current_info, True
+        return df_w, current_info
 
     except Exception:
-        # Chế độ dự phòng ngoại tuyến (giữ app chạy mượt nếu phòng thi không có mạng)
+        # Chế độ dự phòng ngoại tuyến (thêm nhiễu nhẹ cố định seed để không quá mượt)
+        rng = np.random.default_rng(42)
         now = datetime.now().replace(minute=0, second=0, microsecond=0)
         times = [now + timedelta(hours=i) for i in range(48)]
         hrs = np.array([t.hour for t in times])
-        temps = 22.5 + 4.0 * np.sin(2 * np.pi * (hrs - 9) / 24.0)
-        hums = np.clip(74.0 - 12.0 * np.sin(2 * np.pi * (hrs - 9) / 24.0), 45, 92)
-        winds = np.full(48, 10.0)
-        rain_p = np.where((hrs >= 15) & (hrs <= 18), 35.0, 10.0)
-        wmo = np.where((hrs >= 15) & (hrs <= 18), 2, 1)
-        pm25 = np.round(62.0 + 18.0 * np.cos(2 * np.pi * (hrs - 7) / 24.0), 1)
-        aqi = np.round(135.0 + 25.0 * np.cos(2 * np.pi * (hrs - 7) / 24.0), 0)
+
+        temps = np.round(21.5 + 3.8 * np.sin(2 * np.pi * (hrs - 9) / 24.0) + rng.normal(0, 0.7, 48), 1)
+        hums = np.round(np.clip(74.0 - 11.0 * np.sin(2 * np.pi * (hrs - 9) / 24.0) + rng.normal(0, 3.0, 48), 45, 95), 0)
+        winds = np.round(np.clip(9.5 + rng.normal(0, 2.2, 48), 3.0, 20.0), 1)
+        rain_p = np.round(np.clip(np.where((hrs >= 15) & (hrs <= 18), 40.0, 12.0) + rng.normal(0, 8.0, 48), 0, 85), 0)
+        wmo = np.where(rain_p >= 55, 61, np.where(rain_p >= 30, 2, 1))
 
         df_w = pd.DataFrame(
             {
                 "datetime": pd.to_datetime(times),
-                "temp_c": np.round(temps, 1),
-                "hum_pct": np.round(hums, 0),
+                "temp_c": temps,
+                "hum_pct": hums,
                 "windspeed_kmh": winds,
                 "rain_prob": rain_p,
                 "wmo_code": wmo,
-                "pm2_5": pm25,
-                "us_aqi": aqi,
+                "pm2_5": np.nan,
+                "us_aqi": np.nan,
             }
         )
         mapped = df_w["wmo_code"].map(map_wmo_to_weathersit)
         df_w["weathersit_clean"] = [m[0] for m in mapped]
         df_w["weather_label"] = [m[1] for m in mapped]
-        aqi_info = df_w["us_aqi"].map(classify_aqi)
-        df_w["aqi_label"] = [a[0] for a in aqi_info]
-        df_w["aqi_factor"] = [a[2] for a in aqi_info]
+        df_w["aqi_label"] = "Không có dữ liệu"
+        df_w["aqi_factor"] = 1.0
 
-        cur_aqi_lbl, cur_aqi_col, cur_aqi_fac = classify_aqi(float(df_w["us_aqi"].iloc[0]))
         current_info = {
-            "zone": zone_key,
-            "time": now.strftime("%Y-%m-%d %H:%M"),
+            "time_display": now.strftime("%H:%M ngày %d/%m/%Y"),
             "temp_c": float(df_w["temp_c"].iloc[0]),
             "hum_pct": float(df_w["hum_pct"].iloc[0]),
             "windspeed_kmh": float(df_w["windspeed_kmh"].iloc[0]),
             "weathersit_clean": int(df_w["weathersit_clean"].iloc[0]),
             "weather_label": str(df_w["weather_label"].iloc[0]),
-            "pm2_5": float(df_w["pm2_5"].iloc[0]),
-            "us_aqi": int(df_w["us_aqi"].iloc[0]),
-            "aqi_label": cur_aqi_lbl,
-            "aqi_color": cur_aqi_col,
-            "aqi_factor": cur_aqi_fac,
+            "pm2_5": None,
+            "us_aqi": None,
+            "aqi_label": "Không có dữ liệu",
+            "aqi_color": "#64748b",
+            "aqi_factor": 1.0,
+            "weather_live": False,
             "aq_live": False,
-            "source": "Dữ liệu dự phòng Offline (Không có kết nối Internet)",
         }
-        return df_w, current_info, False
+        return df_w, current_info
 
 
 def build_model_features_from_weather(df_weather: pd.DataFrame) -> pd.DataFrame:
-    """Chuyển đổi bảng thời tiết 48 giờ Hà Nội thành đúng 15 đặc trưng đầu vào cho mô hình RF."""
+    """Chuyển đổi thời tiết 48 giờ thành 15 đặc trưng đầu vào cho mô hình RF (có xét ngày lễ VN)."""
     dt = pd.to_datetime(df_weather["datetime"])
     hr = dt.dt.hour
     mnth = dt.dt.month
     wd_uci = (dt.dt.day_of_week + 1) % 7
-    workingday = (dt.dt.day_of_week < 5).astype(int)
+
+    is_holiday = np.array(
+        [1 if (m, d) in VN_FIXED_HOLIDAYS else 0 for m, d in zip(dt.dt.month, dt.dt.day)],
+        dtype=int,
+    )
+    workingday = np.where((dt.dt.day_of_week < 5) & (is_holiday == 0), 1, 0)
     season = mnth.map(_month_to_season)
 
     return pd.DataFrame(
@@ -270,8 +251,8 @@ def build_model_features_from_weather(df_weather: pd.DataFrame) -> pd.DataFrame:
             "weekday_cos": np.cos(2 * np.pi * wd_uci / 7.0).values,
             "hr": hr.values,
             "season": season.values,
-            "holiday": 0,
-            "workingday": workingday.values,
+            "holiday": is_holiday,
+            "workingday": workingday,
             "weathersit_clean": df_weather["weathersit_clean"].astype(int).values,
         }
     )
