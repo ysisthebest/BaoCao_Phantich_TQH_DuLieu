@@ -424,3 +424,73 @@ def generate_rebalancing_plan(
         )
 
     return (pd.DataFrame(plan_rows) if plan_rows else empty_df), routes
+
+
+def enrich_station_metrics(df_stations: pd.DataFrame, low_bike_thr: int = 2, low_dock_thr: int = 2) -> pd.DataFrame:
+    """
+    Tính các chỉ số vận hành thực tế theo chuẩn GBFS Monitoring:
+    - classic_bikes: số xe đạp cơ (không phải e-bike)
+    - fill_pct: % lấp đầy bến
+    - imbalance_score: điểm mất cân bằng từ -100 (cạn sạch) đến +100 (đầy cứng), 0 = cân bằng lý tưởng (50%)
+    - trang_thai: phân loại 4 mức hành động
+    """
+    out = df_stations.copy()
+    out["classic_bikes"] = np.maximum(out["num_bikes_available"] - out["num_ebikes_available"], 0)
+    out["fill_pct"] = (out["num_bikes_available"] / np.maximum(out["capacity"], 1) * 100.0).round(1)
+    out["imbalance_score"] = ((out["fill_pct"] - 50.0) * 2.0).round(1)
+
+    def _status(row):
+        if row["num_bikes_available"] <= low_bike_thr:
+            return "Cạn xe (Cần bơm gấp)"
+        if row["num_docks_available"] <= low_dock_thr:
+            return "Đầy bến (Cần rút xe)"
+        if row["num_bikes_available"] <= low_bike_thr + 3:
+            return "Sắp cạn (Theo dõi)"
+        return "Ổn định"
+
+    out["trang_thai"] = out.apply(_status, axis=1)
+    return out
+
+
+def find_nearest_stations(df_stations: pd.DataFrame, station_name: str, top_n: int = 5) -> pd.DataFrame:
+    """Tìm Top N trạm gần nhất xung quanh một trạm đang soi (tính khoảng cách thực tế Haversine)."""
+    sel = df_stations[df_stations["name"] == station_name]
+    if sel.empty:
+        return pd.DataFrame()
+    lat0, lon0 = float(sel.iloc[0]["lat"]), float(sel.iloc[0]["lon"])
+    others = df_stations[df_stations["name"] != station_name].copy()
+    others["dist_km"] = [
+        _haversine_km(lat0, lon0, float(la), float(lo))
+        for la, lo in zip(others["lat"], others["lon"])
+    ]
+    near = others.nsmallest(top_n, "dist_km").copy()
+    near["Khoảng cách"] = near["dist_km"].map(lambda d: f"{int(d * 1000)} m" if d < 1.0 else f"{d:.2f} km")
+    res = near[
+        ["name", "Khoảng cách", "num_bikes_available", "num_ebikes_available", "num_docks_available", "trang_thai"]
+    ].copy()
+    res.columns = ["Trạm lân cận", "Khoảng cách", "Tổng xe", "Xe điện", "Chỗ trống", "Trạng thái"]
+    return res
+
+
+def compute_live_delta(prev_df: pd.DataFrame | None, curr_df: pd.DataFrame) -> pd.DataFrame:
+    """So sánh 2 lần quét GBFS liên tiếp để tìm các trạm vừa phát sinh lượt thuê (-) hoặc trả (+)."""
+    if prev_df is None or prev_df.empty:
+        return pd.DataFrame()
+    m = curr_df[["station_id", "name", "num_bikes_available", "num_docks_available", "capacity"]].merge(
+        prev_df[["station_id", "num_bikes_available"]],
+        on="station_id",
+        suffixes=("_now", "_prev"),
+    )
+    m["delta_bikes"] = m["num_bikes_available_now"] - m["num_bikes_available_prev"]
+    changed = m[m["delta_bikes"] != 0].copy()
+    if changed.empty:
+        return pd.DataFrame()
+    changed["abs_delta"] = changed["delta_bikes"].abs()
+    changed = changed.sort_values("abs_delta", ascending=False)
+    changed["Sự kiện"] = changed["delta_bikes"].map(
+        lambda d: f"Vừa trả +{d} xe" if d > 0 else f"Vừa thuê {d} xe"
+    )
+    out = changed[["name", "Sự kiện", "num_bikes_available_prev", "num_bikes_available_now", "num_docks_available"]].copy()
+    out.columns = ["Trạm", "Biến động vừa ghi nhận", "Trước đó", "Hiện tại", "Chỗ trống"]
+    return out
+
