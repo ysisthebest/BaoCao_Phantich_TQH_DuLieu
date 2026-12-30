@@ -18,12 +18,13 @@ Dự án Báo cáo chuyên đề học phần **Phân tích và Trực quan hóa
 
 ## Tính năng chính của hệ thống
 
-- **Dashboard điều phối 1 màn hình (`app.py`)**: Giao diện hiện đại hỗ trợ **Chế độ Tối (Dark Mode)** và **Chế độ Sáng (Light Mode)**, hiển thị 4 chỉ số KPI, cơ cấu 4 mùa, 3 vòng tròn độ tin cậy (`Khách đăng ký`, `R²`, `ROC-AUC`), bộ lọc tương tác (`Năm`, `Loại ngày`, `Mùa`, `Thời tiết`) và bảng kế hoạch điều phối ưu tiên.
-- **Công cụ mô phỏng dự báo What-If**: Kéo thanh trượt chọn Giờ, Nhiệt độ, Độ ẩm, Tốc độ gió, Mùa, Thời tiết và Loại ngày → hệ thống gọi 2 mô hình Random Forest tách riêng cho **khách đăng ký** & **khách vãng lai** để dự báo số xe cần chuẩn bị và cảnh báo **CAO ĐIỂM**.
-- **Luật kết hợp Apriori tự lập trình (`src/apriori_scratch.py`)**: Cài đặt từ đầu theo tính chất tỉa ứng viên Apriori, tính đủ `Support`, `Confidence`, `Lift`, `Kulczynski` (bất biến null) và `IR`, đối chiếu khớp **100%** với `mlxtend`; hỗ trợ chỉnh trực tiếp `min_sup`/`min_conf` trên giao diện & dòng lệnh.
+- **Dashboard điều phối 1 màn hình (`app.py` — 7 trang tương tác)**: Giao diện phong cách Adminator hỗ trợ hoàn chỉnh **Chế độ Tối (Dark Mode)** và **Chế độ Sáng (Light Mode)**, hiển thị 4 chỉ số KPI, cơ cấu 4 mùa, 3 vòng tròn độ tin cậy (`Khách đăng ký`, `R²`, `ROC-AUC`), bộ lọc `st.pills` tương tác (`Năm`, `Loại ngày`, `Mùa`, `Thời tiết`) và bảng kế hoạch điều phối ưu tiên.
+- **Trung tâm Vận hành Realtime (Live) (`src/realtime_ops.py`)**: Kết nối trực tiếp 2 nguồn dữ liệu mở không cần API key — **Capital Bikeshare GBFS Live Feed** (~876 trạm xe đạp thật tại Washington D.C.: xe thường, e-bike, chỗ trống, GPS) và **Open-Meteo 48h Live API** (Washington D.C. / Hà Nội / TP.HCM). Tự động chạy thuật toán ghép cặp **Haversine Nearest-Neighbor** để xuất **Lệnh điều phối xe tải (.csv)**, dự báo nhu cầu 48 giờ tới kèm hành động vận hành và tự động chuyển sang **Offline Fallback** khi mất mạng.
+- **Công cụ mô phỏng What-If, Điều phối đội xe & Phân tích mô hình**: Mô phỏng đường cong dự báo 24 giờ đầy đủ kèm cảnh báo thiếu xe theo công suất đội xe (Prescriptive D6); bộ 4 tab chuyên sâu gồm **Thực tế vs Dự báo đa mô hình**, **Phân tích lỗi (Residual)**, **Feature Importance Top 12**, đường cong **ROC / Precision–Recall** và **Ma trận nhầm lẫn**.
+- **Luật kết hợp Apriori tự lập trình (`src/apriori_scratch.py`)**: Cài đặt từ đầu theo tính chất tỉa ứng viên Apriori, tính đủ `Support`, `Confidence`, `Lift`, `Kulczynski` (bất biến null) và `IR`, đối chiếu khớp **100%** với `mlxtend`; hỗ trợ chỉnh trực tiếp `min_sup`/`min_conf`/`min_lift`, vẽ **Đồ thị Mạng Luật (Network Graph)** và tải `.csv` ngay trên giao diện.
 - **Phân lớp giờ cao điểm & k-NN tự lập trình (`src/classifier_scratch.py`, `src/modeling.py`)**: Chia tập **80/20 theo trình tự thời gian** trước mọi bước tiền xử lý có học (0% rò rỉ dữ liệu), tự cài thuật toán `k-NN` đối chiếu khớp **100%** với `scikit-learn`.
-- **Phân cụm 24h & Khai phá chuỗi thời gian (`src/clustering_ts.py`)**: So sánh `K-Means`, `Agglomerative (Ward)` và `DBSCAN` trên hồ sơ 24 giờ của 723 ngày; phân rã xu hướng – mùa vụ và phát hiện tự động 16 ngày bất thường (bắt trúng sự kiện **Bão Sandy ngày 29/10/2012**).
-- **Kiểm thử tự động (`tests/test_pipeline.py`)**: Xác minh tự động hợp đồng dữ liệu sạch, độ khớp 100% của Apriori & k-NN tự cài, chống rò rỉ tương lai và đầy đủ 12 biểu đồ 300 DPI.
+- **Phân cụm 24h & Khai phá chuỗi thời gian (`src/clustering_ts.py`)**: Chạy trực tiếp `K-Means`, `Agglomerative (Ward)` và `DBSCAN` ngay trên giao diện; đồ thị **Elbow + Silhouette**; phân rã xu hướng – mùa vụ – phần dư và kéo trực tiếp ngưỡng `|Rolling Z-Score|` phát hiện **Bão Sandy (29/10/2012)**.
+- **Sức khỏe dữ liệu & Kiểm thử tự động (`tests/test_pipeline.py`)**: Đối chiếu Trước/Sau xử lý, **PCA Scree Plot**, so sánh 2 cách điền `windspeed=0`, xuất dữ liệu sạch `.csv` và bộ kiểm thử **5/5 PASSED**.
 
 ---
 
@@ -97,6 +98,7 @@ TQHvaPTDL/
 │   ├── classifier_scratch.py       # D4b: k-NN phân lớp tự lập trình đối chiếu scikit-learn
 │   ├── modeling.py                 # D4b: Hồi quy (Baseline + 5 mô hình) & Phân lớp (Baseline + 4 mô hình)
 │   ├── clustering_ts.py            # D4c: Phân cụm 24h (K-Means, Ward, DBSCAN) & Chuỗi thời gian + Bất thường
+│   ├── realtime_ops.py             # Vận hành Realtime: Open-Meteo 48h, Capital Bikeshare GBFS (~876 trạm) & Haversine Dispatch
 │   └── visualize.py                # Sinh 12 biểu đồ chất lượng cao (300 DPI) có tiêu đề nêu kết luận
 ├── scripts/
 │   └── download_data.py            # Script tải dữ liệu gốc UCI & kiểm chứng SHA-256
@@ -112,7 +114,7 @@ TQHvaPTDL/
 │   ├── 03_dashboard_cluster_ts.png # Ảnh chụp màn hình phân cụm 24h & chuỗi thời gian
 │   └── README.md                   # Kịch bản demo 5 phút & ôn tập vấn đáp PT05
 ├── docs/
-│   ├── BaoCao_TQH&PTDL(final).docx # Báo cáo chuyên đề hoàn chỉnh
+│   ├── BaoCao_TQH&PTDL(final).docx # Báo cáo chuyên đề hoàn chỉnh (Word)
 │   └── final.pptx                  # Slide thuyết trình (14 slide)
 ├── app.py                          # Dashboard điều phối tương tác Streamlit (Dark/Light Mode)
 ├── run_all.py                      # Chạy toàn bộ hoặc từng giai đoạn pipeline (random_state=42)

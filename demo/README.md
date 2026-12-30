@@ -19,10 +19,10 @@ Truy cập **http://localhost:8501** *(ứng dụng nạp sẵn dữ liệu & m�
 
 | Thời gian | Thao tác trực tiếp | Ý chính cần trình bày |
 |---|---|---|
-| **0:00 – 0:50** | Mở trang **Dashboard** (chuyển thử Dark/Light Mode) | Giới thiệu 4 KPI chính (3,29M lượt, tăng +64,9%, khách đăng ký 81,2%, đỉnh 17:00), cơ cấu 4 mùa, 3 vòng tròn độ tin cậy (`R² = 87%`, `ROC-AUC = 97%`) và kế hoạch điều phối ưu tiên. |
-| **0:50 – 1:40** | Bấm **Bộ lọc nghiệp vụ** bên trái: lọc `Ngày làm việc` vs `Cuối tuần / Lễ`, lọc mùa `Hè` vs `Đông` | Chỉ ra nhịp nhu cầu thay đổi tức thì: ngày đi làm có **2 đỉnh 8h & 17–18h** (khách đăng ký), cuối tuần có **1 đỉnh 12–16h** (khách vãng lai tăng lên 33,7%). |
-| **1:40 – 2:40** | Mở trang **Dự báo What-If** | Kéo thanh trượt mô phỏng 2 kịch bản (17h nắng 25°C ngày làm việc → báo **CAO ĐIỂM**, so với 3h sáng mưa nhẹ → **BÌNH THƯỜNG**). Nêu RF tách `Casual + Registered` đạt `RMSE = 80,76; R² = 0,8658` và `k-NN` tự cài khớp **100%** `scikit-learn`. |
-| **2:40 – 3:45** | Mở trang **Luật kết hợp (Apriori)** & **Phân cụm & Chuỗi thời gian** | Kéo slider đổi `min_sup`/`min_conf` và đổi số cụm `k` trực tiếp trên màn hình; chỉ ra **Bão Sandy (29/10/2012: 22 lượt, Z = -3,34)** trên biểu đồ chuỗi thời gian. |
+| **0:00 – 0:45** | Mở trang **Dashboard** (chuyển thử Dark/Light Mode) | Giới thiệu 4 KPI chính (3,29M lượt, tăng +64,9%, khách đăng ký 81,2%, đỉnh 17:00), cơ cấu 4 mùa, 3 vòng tròn độ tin cậy (`R² = 87%`, `ROC-AUC = 97%`) và bộ lọc nghiệp vụ `st.pills`. |
+| **0:45 – 1:45** | Mở trang **Vận hành Realtime (Live)** | Bấm **Làm mới Live** lấy dữ liệu thật ~876 trạm Capital Bikeshare (GBFS) + thời tiết 48h Open-Meteo; chỉ bản đồ GPS trạm cạn xe/đầy bến, bảng **Lệnh điều phối xe tải tự động (Haversine)** và lịch trực 48h tới. |
+| **1:45 – 2:45** | Mở trang **Dự báo What-If** | Kéo thanh trượt thời tiết & **Công suất đội xe** để xem đường cong dự báo 24h và cảnh báo thiếu xe; bật nhanh tab **ROC / PR / Confusion Matrix** chứng minh `k-NN` tự cài khớp **100%** `scikit-learn` và RF tách đạt `R² = 0,8658`. |
+| **2:45 – 3:45** | Mở trang **Luật kết hợp (Apriori)** & **Phân cụm & Chuỗi thời gian** | Kéo slider đổi `min_sup`/`min_conf`/`min_lift` xem **Đồ thị Mạng Luật**; đổi trực tiếp thuật toán `K-Means / Ward / DBSCAN` và kéo ngưỡng `|Z-Score|` chỉ ra **Bão Sandy (29/10/2012: 22 lượt, Z = -3,34)**. |
 | **3:45 – 5:00** | Chạy lệnh đổi tham số trên Terminal theo yêu cầu giảng viên | Chạy các lệnh CLI bên dưới (xuất file `demo_*.csv` riêng, **không ghi đè** số liệu chốt của báo cáo) và chạy bộ kiểm thử tự động `5/5 PASSED`. |
 
 ### Lệnh chạy minh họa trên Terminal (~1–2 giây/lệnh)

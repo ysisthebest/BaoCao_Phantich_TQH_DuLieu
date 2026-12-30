@@ -15,15 +15,23 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 import streamlit as st
-from sklearn.cluster import KMeans
-from sklearn.metrics import silhouette_score
+from sklearn.cluster import AgglomerativeClustering, DBSCAN, KMeans
+from sklearn.metrics import davies_bouldin_score, silhouette_score
 from sklearn.preprocessing import StandardScaler
 
 from src.apriori_scratch import (
     apriori_from_scratch,
     build_transactions,
     generate_rules_from_scratch,
+)
+from src.realtime_ops import (
+    CITIES,
+    build_model_features_from_weather,
+    fetch_live_stations,
+    fetch_live_weather_48h,
+    generate_rebalancing_plan,
 )
 
 ROOT = Path(__file__).resolve().parent
@@ -65,6 +73,8 @@ def load_data():
     test_pred = pd.read_csv(REPORTS_DIR / "d4b_test_predictions.csv", parse_dates=["datetime"])
     fi_df = pd.read_csv(REPORTS_DIR / "d4b_feature_importance.csv")
     anomalies = pd.read_csv(REPORTS_DIR / "d4c_ts_anomalies.csv")
+    k_sel = pd.read_csv(REPORTS_DIR / "d4c_kmeans_k_selection.csv")
+    cl_cmp = pd.read_csv(REPORTS_DIR / "d4c_clustering_comparison.csv")
 
     with open(REPORTS_DIR / "d2_d3_health_report.json", encoding="utf-8") as f:
         health = json.load(f)
@@ -84,6 +94,8 @@ def load_data():
         test_pred,
         fi_df,
         anomalies,
+        k_sel,
+        cl_cmp,
         health,
         apriori_ver,
         mod_sum,
@@ -103,6 +115,16 @@ def load_models():
 @st.cache_data
 def get_transactions(_df: pd.DataFrame):
     return build_transactions(_df)
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def get_live_weather_cached(city_key: str):
+    return fetch_live_weather_48h(city_key)
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def get_live_stations_cached(city_key: str):
+    return fetch_live_stations(city_key)
 
 
 # =============================================================================
@@ -764,6 +786,32 @@ def inject_adminator_css(t: dict) -> None:
     .adm-table tr:last-child td {{
         border-bottom: none;
     }}
+    /* Tabs & Download buttons đồng bộ Dark/Light */
+    div[data-baseweb="tab-list"] {{
+        gap: 6px;
+        border-bottom: 1px solid {t["divider"]} !important;
+    }}
+    button[data-baseweb="tab"] {{
+        background: transparent !important;
+        color: {t["text_secondary"]} !important;
+        font-weight: 600 !important;
+        padding: 8px 14px !important;
+    }}
+    button[data-baseweb="tab"][aria-selected="true"] {{
+        color: {t["pill_active_text"]} !important;
+        border-bottom: 2px solid #3b82f6 !important;
+    }}
+    div[data-testid="stDownloadButton"] > button {{
+        background: {t["input_bg"]} !important;
+        color: {t["text_primary"]} !important;
+        border: 1px solid {t["input_border"]} !important;
+        border-radius: 10px !important;
+        font-weight: 600 !important;
+    }}
+    div[data-testid="stDownloadButton"] > button:hover {{
+        border-color: #3b82f6 !important;
+        background: {t["hover_bg"]} !important;
+    }}
     @media (max-width: 900px) {{
         .adm-prog-grid {{ grid-template-columns: repeat(2, 1fr); }}
         .adm-rings-grid {{ grid-template-columns: 1fr; }}
@@ -899,6 +947,8 @@ def main():
         test_pred,
         fi_df,
         anomalies,
+        k_sel,
+        cl_cmp,
         health,
         apriori_ver,
         mod_sum,
@@ -945,6 +995,7 @@ def main():
         st.markdown('<div class="adm-sec-hdr">WORKSPACE</div>', unsafe_allow_html=True)
         nav_items = [
             ("Dashboard", "Dashboard", ":material/space_dashboard:"),
+            ("Vận hành Realtime (Live)", "Vận hành Realtime (Live)", ":material/sensors:"),
             ("Biểu đồ & Thời tiết", "Biểu đồ & Thời tiết", ":material/bar_chart:"),
             ("Dự báo What-If", "Dự báo What-If", ":material/auto_graph:"),
             ("Luật kết hợp (Apriori)", "Luật kết hợp (Apriori)", ":material/hub:"),
@@ -1281,7 +1332,316 @@ def main():
             st.markdown(todo_html, unsafe_allow_html=True)
 
     # =========================================================================
-    # PAGE 2: BIỂU ĐỒ & THỜI TIẾT (CÂU HỎI 1)
+    # PAGE 2: TRUNG TÂM VẬN HÀNH REALTIME (LIVE API + LỆNH ĐIỀU PHỐI XE TẢI)
+    # =========================================================================
+    elif clean_page_name == "Vận hành Realtime (Live)":
+        st.markdown(
+            _clean_html(
+                """
+                <div class="adm-card-eyebrow">LIVE OPERATIONS CENTER · OPEN-METEO 48H & CAPITAL BIKESHARE GBFS</div>
+                <div class="adm-card-title">Trung tâm điều phối xe đạp công cộng theo thời gian thực</div>
+                """
+            ),
+            unsafe_allow_html=True,
+        )
+
+        # Thanh điều khiển thực tế của nhân viên điều phối
+        op1, op2, op3, op4 = st.columns([2.1, 1.1, 1.1, 0.9])
+        city_sel = op1.selectbox("Thành phố / Hệ thống giám sát", options=list(CITIES.keys()), index=0)
+        n_trucks = op2.slider("Số xe tải điều phối", 2, 12, 6, 1)
+        truck_cap = op3.slider("Sức chở / xe tải (xe)", 8, 25, 15, 1)
+        with op4:
+            st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
+            if st.button("Làm mới Live", icon=":material/refresh:", use_container_width=True, key="btn_refresh_live"):
+                get_live_weather_cached.clear()
+                get_live_stations_cached.clear()
+                st.rerun()
+
+        op5, op6, op7 = st.columns(3)
+        low_bike_thr = op5.slider("Ngưỡng báo động CẠN XE (≤ xe/trạm)", 0, 5, 2, 1)
+        low_dock_thr = op6.slider("Ngưỡng báo động ĐẦY BẾN (≤ chỗ trống)", 0, 5, 2, 1)
+        live_fleet_cap = op7.slider("Công suất đội xe khả dụng 48h tới (xe/giờ)", 150, 850, 420, 25)
+
+        with st.spinner("Đang kết nối API thời tiết & trạm xe đạp thời gian thực..."):
+            df_w48, cur_w, w_is_live = get_live_weather_cached(city_sel)
+            df_st, st_updated, st_is_live = get_live_stations_cached(city_sel)
+
+        # Chạy mô hình Random Forest tách Casual + Registered trực tiếp trên thời tiết thật 48h tới
+        X_live_48 = build_model_features_from_weather(df_w48)
+        pred_cas_48 = np.clip(rf_casual.predict(X_live_48), 0, None)
+        pred_reg_48 = np.clip(rf_registered.predict(X_live_48), 0, None)
+        pred_tot_48 = pred_cas_48 + pred_reg_48
+
+        df_fc = df_w48.copy()
+        df_fc["pred_casual"] = np.round(pred_cas_48, 0).astype(int)
+        df_fc["pred_registered"] = np.round(pred_reg_48, 0).astype(int)
+        df_fc["pred_total"] = np.round(pred_tot_48, 0).astype(int)
+        df_fc["shortage"] = np.maximum(df_fc["pred_total"] - live_fleet_cap, 0)
+        peak_thr = mod_sum["split_info"]["peak_threshold_train_q75"]
+
+        def _action_tag(row):
+            if row["shortage"] > 0:
+                return f"BƠM GẤP +{int(row['shortage'])} xe"
+            if row["weathersit_clean"] >= 3:
+                return "Cảnh báo mưa (giảm cầu)"
+            if row["pred_total"] >= peak_thr:
+                return "Giờ cao điểm (Trực sẵn)"
+            if row["pred_total"] <= 70:
+                return "Khung bảo dưỡng / Sạc xe"
+            return "Vận hành bình thường"
+
+        df_fc["hanh_dong"] = df_fc.apply(_action_tag, axis=1)
+
+        # Phân loại trạng thái vận hành từng trạm
+        def _station_status(row):
+            if row["num_bikes_available"] <= low_bike_thr:
+                return "Cạn xe (Cần bơm gấp)"
+            if row["num_docks_available"] <= low_dock_thr:
+                return "Đầy bến (Cần rút xe)"
+            if row["num_bikes_available"] <= low_bike_thr + 3:
+                return "Sắp cạn (Theo dõi)"
+            return "Ổn định"
+
+        df_st["trang_thai"] = df_st.apply(_station_status, axis=1)
+        df_st["fill_pct"] = (df_st["num_bikes_available"] / df_st["capacity"] * 100.0).round(1)
+
+        # Banner trạng thái nguồn Live thực tế
+        live_badge = "🟢 LIVE API" if (w_is_live or st_is_live) else "🟡 OFFLINE FALLBACK"
+        st.info(
+            f"**{live_badge}** · **{cur_w['city']}** · Thời tiết hiện tại ({cur_w['time']}): "
+            f"**{cur_w['temp_c']:.1f}°C**, ẩm **{cur_w['hum_pct']:.0f}%**, gió **{cur_w['windspeed_kmh']:.1f} km/h** "
+            f"(*{cur_w['weather_label']}*) · Dữ liệu trạm: **{len(df_st):,} trạm** ({st_updated})."
+        )
+
+        # 4 Thẻ KPI Điều phối thực tế
+        tot_bikes = int(df_st["num_bikes_available"].sum())
+        tot_ebikes = int(df_st["num_ebikes_available"].sum())
+        tot_cap = int(df_st["capacity"].sum())
+        n_empty = int((df_st["num_bikes_available"] <= low_bike_thr).sum())
+        n_full = int((df_st["num_docks_available"] <= low_dock_thr).sum())
+        next_peak_idx = int(df_fc["pred_total"].idxmax())
+        next_peak_row = df_fc.loc[next_peak_idx]
+
+        lk1, lk2, lk3, lk4 = st.columns(4)
+        with lk1:
+            st.markdown(
+                render_kpi_card(
+                    "Xe sẵn sàng hiện tại",
+                    f"{tot_bikes:,}",
+                    "xe",
+                    f"{tot_bikes/max(tot_cap,1)*100:.0f}% bến",
+                    "#10b981",
+                    "rgba(16,185,129,0.15)",
+                    "🚲",
+                    "rgba(16,185,129,0.15)",
+                    f"Gồm <b>{tot_ebikes:,}</b> xe điện (e-bike) trên <b>{len(df_st):,}</b> trạm",
+                    t["glow_green"],
+                ),
+                unsafe_allow_html=True,
+            )
+        with lk2:
+            st.markdown(
+                render_kpi_card(
+                    "Trạm báo động CẠN XE",
+                    f"{n_empty}",
+                    "trạm",
+                    f"{n_empty/max(len(df_st),1)*100:.1f}%",
+                    "#ef4444",
+                    "rgba(239,68,68,0.15)",
+                    "🚨",
+                    "rgba(239,68,68,0.15)",
+                    f"Đang còn ≤ <b>{low_bike_thr}</b> xe · Cần xe tải bơm ngay",
+                    t["glow_red"],
+                ),
+                unsafe_allow_html=True,
+            )
+        with lk3:
+            st.markdown(
+                render_kpi_card(
+                    "Trạm ĐẦY BẾN trả xe",
+                    f"{n_full}",
+                    "trạm",
+                    f"{n_full/max(len(df_st),1)*100:.1f}%",
+                    "#8b5cf6",
+                    "rgba(139,92,246,0.15)",
+                    "🅿️",
+                    "rgba(139,92,246,0.15)",
+                    f"Chỉ còn ≤ <b>{low_dock_thr}</b> chỗ trống · Nguồn rút xe",
+                    t["glow_purple"],
+                ),
+                unsafe_allow_html=True,
+            )
+        with lk4:
+            st.markdown(
+                render_kpi_card(
+                    "Đỉnh nhu cầu 48h tới",
+                    f"{int(next_peak_row['pred_total'])}",
+                    "lượt/h",
+                    next_peak_row["datetime"].strftime("%d/%m %Hh"),
+                    "#3b82f6",
+                    "rgba(59,130,246,0.15)",
+                    "⚡",
+                    "rgba(59,130,246,0.15)",
+                    f"Dự báo {next_peak_row['temp_c']:.1f}°C · <b>{next_peak_row['hanh_dong']}</b>",
+                    t["glow_blue"],
+                ),
+                unsafe_allow_html=True,
+            )
+
+        live_t1, live_t2 = st.tabs(
+            [
+                "Bản đồ Trạm Realtime & Lệnh Điều phối Xe tải (Ngay lúc này)",
+                "Dự báo Nhu cầu & Lịch Trực 48 Giờ tới (Từ Thời tiết Thật)",
+            ]
+        )
+
+        with live_t1:
+            st_filter = st.pills(
+                "Lọc trạng thái trạm trên bản đồ",
+                options=["Cạn xe (Cần bơm gấp)", "Sắp cạn (Theo dõi)", "Ổn định", "Đầy bến (Cần rút xe)"],
+                default=["Cạn xe (Cần bơm gấp)", "Sắp cạn (Theo dõi)", "Ổn định", "Đầy bến (Cần rút xe)"],
+                selection_mode="multi",
+                key="live_st_flt",
+            )
+            df_map = df_st[df_st["trang_thai"].isin(st_filter or [])]
+
+            if not df_map.empty:
+                cfg_city = CITIES[city_sel]
+                fig_map = px.scatter_map(
+                    df_map,
+                    lat="lat",
+                    lon="lon",
+                    color="trang_thai",
+                    size="capacity",
+                    size_max=15,
+                    zoom=11.5 if cfg_city["has_gbfs"] else 12.2,
+                    center=dict(lat=cfg_city["lat"], lon=cfg_city["lon"]),
+                    hover_name="name",
+                    hover_data={
+                        "num_bikes_available": True,
+                        "num_ebikes_available": True,
+                        "num_docks_available": True,
+                        "capacity": True,
+                        "fill_pct": True,
+                        "lat": False,
+                        "lon": False,
+                    },
+                    color_discrete_map={
+                        "Cạn xe (Cần bơm gấp)": "#ef4444",
+                        "Sắp cạn (Theo dõi)": "#f59e0b",
+                        "Ổn định": "#10b981",
+                        "Đầy bến (Cần rút xe)": "#8b5cf6",
+                    },
+                    map_style="carto-darkmatter" if t["is_dark"] else "open-street-map",
+                    title=f"Bản đồ trạng thái {len(df_map):,} trạm xe đạp thực tế tại {cur_w['city']}",
+                )
+                fig_map.update_layout(margin=dict(l=0, r=0, t=44, b=0), height=470)
+                st.plotly_chart(style_plotly(fig_map, t, height=440), use_container_width=True)
+
+            # Lệnh điều phối tự động theo khoảng cách GPS Haversine
+            plan_df = generate_rebalancing_plan(
+                df_st,
+                low_bike_thr=low_bike_thr,
+                low_dock_thr=low_dock_thr,
+                n_trucks=n_trucks,
+                truck_capacity=truck_cap,
+            )
+            pl_l, pl_r = st.columns([3, 1])
+            pl_l.markdown(
+                f"**Lệnh điều phối xe tải tự động (Haversine Nearest-Neighbor · {len(plan_df)} tuyến ưu tiên nhất)**"
+            )
+            if not plan_df.empty:
+                pl_r.download_button(
+                    "Xuất lệnh cho tài xế (.csv)",
+                    data=plan_df.to_csv(index=False).encode("utf-8-sig"),
+                    file_name="lenh_dieu_phoi_xe_tai_realtime.csv",
+                    mime="text/csv",
+                    use_container_width=True,
+                )
+                st.markdown(render_html_table(plan_df), unsafe_allow_html=True)
+            else:
+                st.success("Mạng lưới hiện đang cân bằng tốt — chưa có trạm nào cần điều phối xe tải khẩn cấp.")
+
+        with live_t2:
+            fig_48 = make_subplots(specs=[[{"secondary_y": True}]])
+            fig_48.add_trace(
+                go.Bar(
+                    x=df_fc["datetime"],
+                    y=df_fc["pred_registered"],
+                    name="Khách đăng ký (dự báo)",
+                    marker_color="rgba(59,130,246,0.75)",
+                ),
+                secondary_y=False,
+            )
+            fig_48.add_trace(
+                go.Bar(
+                    x=df_fc["datetime"],
+                    y=df_fc["pred_casual"],
+                    name="Khách vãng lai (dự báo)",
+                    marker_color="rgba(245,158,11,0.82)",
+                ),
+                secondary_y=False,
+            )
+            fig_48.add_trace(
+                go.Scatter(
+                    x=df_fc["datetime"],
+                    y=df_fc["temp_c"],
+                    mode="lines+markers",
+                    name="Nhiệt độ thực tế (°C)",
+                    line=dict(color="#10b981", width=2.3),
+                ),
+                secondary_y=True,
+            )
+            fig_48.add_hline(
+                y=live_fleet_cap,
+                line_dash="dash",
+                line_color="#ef4444",
+                line_width=2.2,
+                annotation_text=f"Công suất đội xe ({live_fleet_cap} xe/h)",
+                secondary_y=False,
+            )
+            fig_48.update_layout(
+                barmode="stack",
+                title=f"Dự báo nhu cầu thuê xe 48 giờ tới tại {cur_w['city']} (Kết hợp thời tiết thật Open-Meteo + RF)",
+            )
+            fig_48.update_xaxes(title_text="Thời gian (48 giờ tới)")
+            fig_48.update_yaxes(title_text="Lượt thuê dự báo (xe/giờ)", secondary_y=False)
+            fig_48.update_yaxes(title_text="Nhiệt độ (°C)", secondary_y=True)
+            st.plotly_chart(style_plotly(fig_48, t, height=390), use_container_width=True)
+
+            only_action = st.checkbox("Chỉ hiển thị các khung giờ cần hành động (Cao điểm / Bơm xe / Bảo dưỡng / Mưa)", value=True)
+            fc_disp = df_fc.copy()
+            if only_action:
+                fc_disp = fc_disp[fc_disp["hanh_dong"] != "Vận hành bình thường"]
+            fc_tbl = fc_disp[
+                ["datetime", "temp_c", "hum_pct", "weather_label", "pred_registered", "pred_casual", "pred_total", "hanh_dong"]
+            ].copy()
+            fc_tbl["datetime"] = fc_tbl["datetime"].dt.strftime("%d/%m %H:%M")
+            fc_tbl["temp_c"] = fc_tbl["temp_c"].round(1)
+            fc_tbl["hum_pct"] = fc_tbl["hum_pct"].round(0).astype(int)
+            fc_tbl.columns = [
+                "Thời điểm",
+                "Nhiệt độ (°C)",
+                "Độ ẩm (%)",
+                "Thời tiết",
+                "Khách ĐK",
+                "Vãng lai",
+                "Tổng dự báo",
+                "Khuyến nghị vận hành",
+            ]
+            fc_l, fc_r = st.columns([3, 1])
+            fc_l.markdown(f"**Lịch trực & Khuyến nghị vận hành 48 giờ tới ({len(fc_tbl)} khung giờ)**")
+            fc_r.download_button(
+                "Tải lịch trực 48h (.csv)",
+                data=fc_tbl.to_csv(index=False).encode("utf-8-sig"),
+                file_name="lich_truc_dieu_phoi_48h.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
+            st.markdown(render_html_table(fc_tbl.head(24)), unsafe_allow_html=True)
+
+    # =========================================================================
+    # PAGE 3: BIỂU ĐỒ & THỜI TIẾT (CÂU HỎI 1)
     # =========================================================================
     elif clean_page_name == "Biểu đồ & Thời tiết":
         c1, c2 = st.columns(2)
@@ -1340,22 +1700,68 @@ def main():
         )
         st.plotly_chart(style_plotly(fig_area, t, height=340), use_container_width=True)
 
+        # Nâng cao D2: Ma trận tương quan + Boxplot phân phối & Calendar Heatmap
+        eda_t1, eda_t2 = st.tabs(["Tương quan & Phân phối (Boxplot)", "Lịch Calendar Heatmap 365 ngày"])
+        with eda_t1:
+            e1, e2 = st.columns(2)
+            with e1:
+                corr_cols = ["temp_c", "hum_pct", "windspeed_kmh", "casual", "registered", "cnt"]
+                corr_labels = ["Nhiệt độ", "Độ ẩm", "Tốc độ gió", "Vãng lai", "Đăng ký", "Tổng thuê"]
+                corr_mat = df_f[corr_cols].corr().round(2)
+                corr_mat.index = corr_labels
+                corr_mat.columns = corr_labels
+                fig_corr = px.imshow(
+                    corr_mat,
+                    text_auto=True,
+                    color_continuous_scale="RdBu_r",
+                    zmin=-1,
+                    zmax=1,
+                    title="Nhiệt độ tương quan dương mạnh (+0.40); độ ẩm tương quan âm (-0.32)",
+                )
+                st.plotly_chart(style_plotly(fig_corr, t, height=370), use_container_width=True)
+            with e2:
+                fig_box = px.box(
+                    df_f,
+                    x="season_label",
+                    y="cnt",
+                    color="weather_label",
+                    title="Phân phối lượt thuê lệch phải mạnh, giảm sâu khi thời tiết mưa/tuyết",
+                    labels={"season_label": "Mùa", "cnt": "Lượt thuê/giờ", "weather_label": "Thời tiết"},
+                )
+                st.plotly_chart(style_plotly(fig_box, t, height=370), use_container_width=True)
+
+        with eda_t2:
+            cal_yr = st.radio("Chọn năm hiển thị lịch ngày", options=[2012, 2011], horizontal=True, key="cal_yr_sel")
+            cal_sub = ts_daily[ts_daily["dteday"].dt.year == cal_yr].copy()
+            cal_sub["month"] = cal_sub["dteday"].dt.month
+            cal_sub["day"] = cal_sub["dteday"].dt.day
+            cal_piv = cal_sub.pivot_table(index="month", columns="day", values="cnt", aggfunc="sum")
+            cal_piv.index = [f"Tháng {m}" for m in cal_piv.index]
+            fig_cal = px.imshow(
+                cal_piv,
+                color_continuous_scale="YlGnBu",
+                aspect="auto",
+                title=f"Bản đồ lịch lượt thuê từng ngày năm {cal_yr} (rõ mùa cao điểm Hè–Thu & ngày bão tụt sâu)",
+                labels={"x": "Ngày trong tháng", "y": "Tháng", "color": "Tổng lượt/ngày"},
+            )
+            st.plotly_chart(style_plotly(fig_cal, t, height=400), use_container_width=True)
+
     # =========================================================================
-    # PAGE 3: DỰ BÁO & MÔ PHỎNG WHAT-IF (CÂU HỎI 2 - CHƯƠNG 4)
+    # PAGE 3: DỰ BÁO WHAT-IF, ĐIỀU PHỐI ĐỘI XE & PHÂN TÍCH MÔ HÌNH (D4b)
     # =========================================================================
     elif clean_page_name == "Dự báo What-If":
         st.markdown(
             _clean_html(
                 """
-                <div class="adm-card-eyebrow">WHAT-IF SIMULATOR · RANDOM FOREST TÁCH CASUAL + REGISTERED</div>
-                <div class="adm-card-title">Mô phỏng dự báo nhu cầu theo điều kiện thời tiết & khung giờ</div>
+                <div class="adm-card-eyebrow">WHAT-IF & FLEET SIMULATOR · RANDOM FOREST TÁCH CASUAL + REGISTERED</div>
+                <div class="adm-card-title">Mô phỏng dự báo 24 giờ, cảnh báo thiếu xe & đánh giá chuyên sâu mô hình</div>
                 """
             ),
             unsafe_allow_html=True,
         )
 
         m1, m2, m3, m4 = st.columns(4)
-        sim_hr = m1.slider("Giờ trong ngày", 0, 23, 17)
+        sim_hr = m1.slider("Giờ đang xét", 0, 23, 17)
         sim_temp = m2.slider("Nhiệt độ (°C)", 0.0, 40.0, 24.0, 0.5)
         sim_hum = m3.slider("Độ ẩm (%)", 10.0, 100.0, 55.0, 1.0)
         sim_wind = m4.slider("Tốc độ gió (km/h)", 1.0, 50.0, 12.0, 1.0)
@@ -1378,41 +1784,57 @@ def main():
             "Loại ngày", options=[(1, "Ngày làm việc"), (0, "Cuối tuần / Lễ")], format_func=lambda x: x[1]
         )[0]
 
+        fleet_cap = st.slider(
+            "Công suất đội xe sẵn sàng điều phối (xe/giờ) — Mô phỏng ngưỡng thiếu xe (Prescriptive D6)",
+            min_value=150,
+            max_value=900,
+            value=450,
+            step=25,
+        )
+
         sim_mnth = {1: 2, 2: 5, 3: 8, 4: 11}[sim_season]
         sim_wd = 3 if sim_work == 1 else 6
-        sim_input = pd.DataFrame(
+        sim_24h = pd.DataFrame(
             [
                 {
                     "yr": 1 if sim_yr == 2012 else 0,
                     "temp_c": sim_temp,
                     "hum_pct": sim_hum,
                     "windspeed_kmh": sim_wind,
-                    "hr_sin": np.sin(2 * np.pi * sim_hr / 24.0),
-                    "hr_cos": np.cos(2 * np.pi * sim_hr / 24.0),
+                    "hr_sin": np.sin(2 * np.pi * h / 24.0),
+                    "hr_cos": np.cos(2 * np.pi * h / 24.0),
                     "mnth_sin": np.sin(2 * np.pi * sim_mnth / 12.0),
                     "mnth_cos": np.cos(2 * np.pi * sim_mnth / 12.0),
                     "weekday_sin": np.sin(2 * np.pi * sim_wd / 7.0),
                     "weekday_cos": np.cos(2 * np.pi * sim_wd / 7.0),
-                    "hr": sim_hr,
+                    "hr": h,
                     "season": sim_season,
                     "holiday": 0,
                     "workingday": sim_work,
                     "weathersit_clean": sim_weather,
                 }
+                for h in range(24)
             ]
         )
 
-        p_cas = float(max(rf_casual.predict(sim_input)[0], 0))
-        p_reg = float(max(rf_registered.predict(sim_input)[0], 0))
-        p_tot = p_cas + p_reg
+        pred_cas_24 = np.clip(rf_casual.predict(sim_24h), 0, None)
+        pred_reg_24 = np.clip(rf_registered.predict(sim_24h), 0, None)
+        pred_tot_24 = pred_cas_24 + pred_reg_24
+
+        p_cas = float(pred_cas_24[sim_hr])
+        p_reg = float(pred_reg_24[sim_hr])
+        p_tot = float(pred_tot_24[sim_hr])
         peak_thr = mod_sum["split_info"]["peak_threshold_train_q75"]
         is_hi = p_tot >= peak_thr
+        shortage_24 = np.maximum(pred_tot_24 - fleet_cap, 0)
+        n_short_hrs = int((shortage_24 > 0).sum())
+        max_short = float(shortage_24.max())
 
         r1, r2, r3, r4 = st.columns(4)
         with r1:
             st.markdown(
                 render_kpi_card(
-                    "Dự báo tổng",
+                    f"Dự báo lúc {sim_hr:02d}:00",
                     f"{p_tot:.0f}",
                     "lượt/h",
                     "CAO ĐIỂM" if is_hi else "BÌNH THƯỜNG",
@@ -1436,7 +1858,7 @@ def main():
                     "rgba(139,92,246,0.15)",
                     "👤",
                     "rgba(139,92,246,0.15)",
-                    "Mô hình RF riêng cho registered",
+                    f"Tổng cả ngày: <b>{pred_reg_24.sum():,.0f}</b> lượt",
                     t["glow_purple"],
                 ),
                 unsafe_allow_html=True,
@@ -1452,7 +1874,7 @@ def main():
                     "rgba(245,158,11,0.15)",
                     "🧳",
                     "rgba(245,158,11,0.15)",
-                    "Mô hình RF riêng cho casual",
+                    f"Tổng cả ngày: <b>{pred_cas_24.sum():,.0f}</b> lượt",
                     t["glow_green"],
                 ),
                 unsafe_allow_html=True,
@@ -1460,50 +1882,246 @@ def main():
         with r4:
             st.markdown(
                 render_kpi_card(
-                    "k-NN tự cài",
-                    f"{mod_sum['scratch_knn_verification']['prediction_match_rate']*100:.1f}",
-                    "%",
-                    "khớp sklearn",
-                    "#10b981",
-                    "rgba(16,185,129,0.15)",
-                    "✅",
-                    "rgba(16,185,129,0.15)",
-                    "Chia tập 80/20 theo thời gian (0% rò rỉ)",
-                    t["glow_green"],
+                    "Cảnh báo thiếu xe",
+                    f"{n_short_hrs}",
+                    "giờ/ngày",
+                    f"Thiếu max {max_short:.0f} xe" if n_short_hrs > 0 else "Đủ công suất",
+                    "#ef4444" if n_short_hrs > 0 else "#10b981",
+                    "rgba(239,68,68,0.15)" if n_short_hrs > 0 else "rgba(16,185,129,0.15)",
+                    "🚨" if n_short_hrs > 0 else "✅",
+                    "rgba(239,68,68,0.15)" if n_short_hrs > 0 else "rgba(16,185,129,0.15)",
+                    f"Nguy cơ mất <b>{shortage_24.sum():.0f}</b> lượt/ngày (Ngưỡng {fleet_cap} xe/h)",
+                    t["glow_red"] if n_short_hrs > 0 else t["glow_green"],
                 ),
                 unsafe_allow_html=True,
             )
 
-        c_reg, c_cls = st.columns(2)
-        with c_reg:
-            st.markdown("**So sánh 5 mô hình Hồi quy (Tập kiểm thử 20% cuối)**")
-            st.markdown(render_html_table(reg_res[["model", "MAE", "RMSE", "R2"]]), unsafe_allow_html=True)
-        with c_cls:
-            st.markdown("**So sánh 4 mô hình Phân lớp giờ cao điểm**")
-            st.markdown(
-                render_html_table(cls_res[["model", "precision", "recall", "f1", "roc_auc"]]),
-                unsafe_allow_html=True,
+        hrs_arr = np.arange(24)
+        fig_24 = go.Figure()
+        fig_24.add_trace(
+            go.Bar(
+                x=hrs_arr,
+                y=pred_reg_24,
+                name="Khách đăng ký (dự báo)",
+                marker_color="rgba(59,130,246,0.75)",
             )
+        )
+        fig_24.add_trace(
+            go.Bar(
+                x=hrs_arr,
+                y=pred_cas_24,
+                name="Khách vãng lai (dự báo)",
+                marker_color="rgba(245,158,11,0.82)",
+            )
+        )
+        fig_24.add_hline(
+            y=fleet_cap,
+            line_dash="dash",
+            line_color="#ef4444",
+            line_width=2.2,
+            annotation_text=f"Công suất đội xe ({fleet_cap} xe/h)",
+            annotation_position="top left",
+        )
+        fig_24.add_vline(
+            x=sim_hr,
+            line_dash="dot",
+            line_color="#10b981",
+            line_width=2,
+            annotation_text=f"Giờ đang xét ({sim_hr:02d}h)",
+        )
+        fig_24.update_layout(
+            barmode="stack",
+            title=f"Đường cong dự báo 24 giờ ({sim_temp:.1f}°C, ẩm {sim_hum:.0f}%) — Cần bổ sung tối thiểu {max_short:.0f} xe trước giờ đỉnh",
+            xaxis_title="Giờ trong ngày (0–23h)",
+            yaxis_title="Lượt thuê dự báo (xe/giờ)",
+            xaxis=dict(dtick=1),
+        )
+        st.plotly_chart(style_plotly(fig_24, t, height=340), use_container_width=True)
 
-        sample_plot = test_pred.iloc[: 24 * 7]
-        fig_pred = go.Figure()
-        fig_pred.add_trace(
-            go.Scatter(x=sample_plot["datetime"], y=sample_plot["cnt"], name="Thực tế", line=dict(color="#3b82f6", width=2.2))
+        mt1, mt2, mt3, mt4 = st.tabs(
+            [
+                "So sánh Mô hình & Thực tế vs Dự báo",
+                "Phân tích Lỗi (Residual Analysis)",
+                "Tầm quan trọng Đặc trưng (Feature Importance)",
+                "Phân lớp Cao điểm (ROC, PR & Confusion Matrix)",
+            ]
         )
-        fig_pred.add_trace(
-            go.Scatter(
-                x=sample_plot["datetime"],
-                y=sample_plot["pred_rf_split"],
-                name="Dự báo (RF tách Casual + Reg)",
-                line=dict(color="#ef4444", width=2, dash="dash"),
+
+        with mt1:
+            c_reg, c_cls = st.columns(2)
+            with c_reg:
+                st.markdown("**So sánh 5 mô hình Hồi quy (Tập kiểm thử 20% cuối)**")
+                st.markdown(render_html_table(reg_res[["model", "MAE", "RMSE", "R2"]]), unsafe_allow_html=True)
+            with c_cls:
+                st.markdown("**So sánh 4 mô hình Phân lớp giờ cao điểm**")
+                st.markdown(
+                    render_html_table(cls_res[["model", "precision", "recall", "f1", "roc_auc"]]),
+                    unsafe_allow_html=True,
+                )
+
+            p_c1, p_c2 = st.columns([1.2, 2.0])
+            n_days_view = p_c1.slider("Số ngày kiểm thử hiển thị", 3, 45, 10, key="test_days_view")
+            show_models = p_c2.multiselect(
+                "Chọn đường dự báo để đối chiếu",
+                options=["RF tách Casual + Reg", "RF dự báo trực tiếp", "Ridge Regression"],
+                default=["RF tách Casual + Reg", "Ridge Regression"],
             )
-        )
-        fig_pred.update_layout(
-            title="Đối chiếu Thực tế vs Dự báo trong 7 ngày đầu tập kiểm thử",
-            xaxis_title="Thời gian",
-            yaxis_title="Lượt thuê/giờ",
-        )
-        st.plotly_chart(style_plotly(fig_pred, t, height=340), use_container_width=True)
+            sample_plot = test_pred.iloc[: 24 * n_days_view]
+            fig_pred = go.Figure()
+            fig_pred.add_trace(
+                go.Scatter(
+                    x=sample_plot["datetime"],
+                    y=sample_plot["cnt"],
+                    name="Thực tế",
+                    line=dict(color="#3b82f6", width=2.2),
+                )
+            )
+            if "RF tách Casual + Reg" in show_models:
+                fig_pred.add_trace(
+                    go.Scatter(
+                        x=sample_plot["datetime"],
+                        y=sample_plot["pred_rf_split"],
+                        name="RF tách Casual + Reg (RMSE=80.76)",
+                        line=dict(color="#ef4444", width=2, dash="dash"),
+                    )
+                )
+            if "RF dự báo trực tiếp" in show_models:
+                fig_pred.add_trace(
+                    go.Scatter(
+                        x=sample_plot["datetime"],
+                        y=sample_plot["pred_rf_direct"],
+                        name="RF trực tiếp (RMSE=81.21)",
+                        line=dict(color="#10b981", width=1.8, dash="dot"),
+                    )
+                )
+            if "Ridge Regression" in show_models:
+                fig_pred.add_trace(
+                    go.Scatter(
+                        x=sample_plot["datetime"],
+                        y=sample_plot["pred_ridge"],
+                        name="Ridge Regression (tuyến tính)",
+                        line=dict(color="#f59e0b", width=1.6),
+                    )
+                )
+            fig_pred.update_layout(
+                title=f"Đối chiếu Thực tế vs Dự báo đa mô hình trong {n_days_view} ngày đầu tập kiểm thử",
+                xaxis_title="Thời gian",
+                yaxis_title="Lượt thuê/giờ",
+            )
+            st.plotly_chart(style_plotly(fig_pred, t, height=360), use_container_width=True)
+
+        with mt2:
+            er1, er2 = st.columns(2)
+            with er1:
+                fig_res_hist = px.histogram(
+                    test_pred,
+                    x="residual",
+                    nbins=50,
+                    title="Phân phối sai số (Thực tế − Dự báo) tập trung quanh 0",
+                    labels={"residual": "Sai số (lượt/giờ)", "count": "Số giờ"},
+                    color_discrete_sequence=["#3b82f6"],
+                )
+                fig_res_hist.add_vline(x=0, line_dash="dash", line_color="#ef4444")
+                st.plotly_chart(style_plotly(fig_res_hist, t, height=350), use_container_width=True)
+            with er2:
+                mae_by_hr = test_pred.groupby("hr")["abs_error"].mean().reset_index()
+                fig_mae_hr = px.bar(
+                    mae_by_hr,
+                    x="hr",
+                    y="abs_error",
+                    title="Sai số tuyệt đối trung bình (MAE) cao nhất vào giờ cao điểm 17–18h",
+                    labels={"hr": "Giờ (0–23h)", "abs_error": "MAE (lượt/giờ)"},
+                    color="abs_error",
+                    color_continuous_scale="OrRd",
+                )
+                fig_mae_hr.update_xaxes(dtick=2)
+                st.plotly_chart(style_plotly(fig_mae_hr, t, height=350), use_container_width=True)
+
+            worst_cases = (
+                test_pred.nlargest(8, "abs_error")[
+                    ["datetime", "day_type", "weather_label", "temp_c", "cnt", "pred_rf_split", "abs_error"]
+                ]
+                .copy()
+            )
+            worst_cases["temp_c"] = worst_cases["temp_c"].round(1)
+            worst_cases["pred_rf_split"] = worst_cases["pred_rf_split"].round(1)
+            worst_cases["abs_error"] = worst_cases["abs_error"].round(1)
+            worst_cases.columns = ["Thời điểm", "Loại ngày", "Thời tiết", "Nhiệt độ (°C)", "Thực tế", "Dự báo", "Sai số |e|"]
+            st.markdown("**Top 8 khung giờ mô hình sai lệch lớn nhất (thường rơi vào sự kiện đột xuất / bão Sandy)**")
+            st.markdown(render_html_table(worst_cases), unsafe_allow_html=True)
+
+        with mt3:
+            fi_top = fi_df.head(12).copy().sort_values("importance", ascending=True)
+            fi_top["importance_pct"] = fi_top["importance"] * 100.0
+            fig_fi = px.bar(
+                fi_top,
+                x="importance_pct",
+                y="feature",
+                orientation="h",
+                text=fi_top["importance_pct"].map(lambda v: f"{v:.1f}%"),
+                title="Top 12 đặc trưng quan trọng nhất: Giờ (hr, hr_sin/cos) & Nhiệt độ quyết định >75% dự báo",
+                labels={"importance_pct": "Tỉ trọng quan trọng (%)", "feature": "Đặc trưng"},
+                color="importance_pct",
+                color_continuous_scale="Blues",
+            )
+            fig_fi.update_traces(textposition="outside")
+            st.plotly_chart(style_plotly(fig_fi, t, height=430), use_container_width=True)
+
+        with mt4:
+            cl1, cl2 = st.columns(2)
+            with cl1:
+                fig_roc = go.Figure()
+                roc_colors = ["#94a3b8", "#f59e0b", "#8b5cf6", "#10b981", "#3b82f6"]
+                for idx_m, (m_name, m_data) in enumerate(mod_sum["roc_curves"].items()):
+                    dash_st = "dash" if "scikit-learn" in m_name else "solid"
+                    fig_roc.add_trace(
+                        go.Scatter(
+                            x=m_data["fpr"],
+                            y=m_data["tpr"],
+                            mode="lines",
+                            name=f"{m_name} (AUC={m_data['auc']:.3f})",
+                            line=dict(color=roc_colors[idx_m % len(roc_colors)], width=2.4, dash=dash_st),
+                        )
+                    )
+                fig_roc.add_trace(
+                    go.Scatter(x=[0, 1], y=[0, 1], mode="lines", name="Ngẫu nhiên", line=dict(color="#64748b", dash="dot"))
+                )
+                fig_roc.update_layout(
+                    title="Đường cong ROC (k-NN tự cài trùng khít 100% k-NN sklearn; RF đạt 0.972)",
+                    xaxis_title="False Positive Rate (FPR)",
+                    yaxis_title="True Positive Rate (TPR)",
+                )
+                st.plotly_chart(style_plotly(fig_roc, t, height=380), use_container_width=True)
+            with cl2:
+                fig_pr = go.Figure()
+                for idx_m, (m_name, m_data) in enumerate(mod_sum["pr_curves"].items()):
+                    dash_st = "dash" if "scikit-learn" in m_name else "solid"
+                    fig_pr.add_trace(
+                        go.Scatter(
+                            x=m_data["recall"],
+                            y=m_data["precision"],
+                            mode="lines",
+                            name=f"{m_name} (AP={m_data['ap']:.3f})",
+                            line=dict(color=roc_colors[idx_m % len(roc_colors)], width=2.4, dash=dash_st),
+                        )
+                    )
+                fig_pr.update_layout(
+                    title="Đường cong Precision–Recall phân lớp giờ cao điểm (Q75 ≥ 258 lượt/h)",
+                    xaxis_title="Recall",
+                    yaxis_title="Precision",
+                )
+                st.plotly_chart(style_plotly(fig_pr, t, height=380), use_container_width=True)
+
+            cm = np.array(mod_sum["best_confusion_matrix_rf"])
+            fig_cm = px.imshow(
+                cm,
+                text_auto=True,
+                x=["Dự báo: Bình thường (0)", "Dự báo: Cao điểm (1)"],
+                y=["Thực tế: Bình thường (0)", "Thực tế: Cao điểm (1)"],
+                color_continuous_scale="Blues",
+                title="Ma trận nhầm lẫn Random Forest (Precision = 94.8%, rất ít báo động giả FP = 54)",
+            )
+            st.plotly_chart(style_plotly(fig_cm, t, height=330), use_container_width=True)
 
     # =========================================================================
     # PAGE 4: LUẬT KẾT HỢP APRIORI TƯƠNG TÁC (CHƯƠNG 3)
@@ -1516,10 +2134,11 @@ def main():
             f"({apriori_ver['n_rules_scratch']} luật)."
         )
 
-        a1, a2, a3 = st.columns(3)
+        a1, a2, a3, a4 = st.columns(4)
         user_sup = a1.slider("Ngưỡng min_support", 0.03, 0.12, 0.05, 0.01)
         user_conf = a2.slider("Ngưỡng min_confidence", 0.45, 0.85, 0.60, 0.05)
-        target_filter = a3.selectbox(
+        user_lift = a3.slider("Lọc tối thiểu Lift", 1.0, 3.0, 1.2, 0.1)
+        target_filter = a4.selectbox(
             "Lọc vế phải (Consequent)",
             options=["Tất cả mức nhu cầu (Cao/Thấp)", "Nhu_cau_Cao", "Nhu_cau_Thap", "Tất cả luật"],
         )
@@ -1528,6 +2147,7 @@ def main():
         freq_live = apriori_from_scratch(txs, min_support=user_sup, max_len=4)
         rules_live = generate_rules_from_scratch(freq_live, min_confidence=user_conf)
         rules_live = rules_live.drop(columns=["antecedents_set", "consequents_set"], errors="ignore")
+        rules_live = rules_live[rules_live["lift"] >= user_lift]
 
         if target_filter == "Tất cả mức nhu cầu (Cao/Thấp)":
             rules_show = rules_live[rules_live["consequents"].isin(["Nhu_cau_Cao", "Nhu_cau_Thap"])]
@@ -1536,38 +2156,150 @@ def main():
         else:
             rules_show = rules_live
 
-        st.write(f"Tìm thấy **{len(freq_live)}** tập mục phổ biến và **{len(rules_show)}** luật thỏa điều kiện.")
+        hdr_l, hdr_r = st.columns([3, 1])
+        hdr_l.write(
+            f"Tìm thấy **{len(freq_live)}** tập mục phổ biến và **{len(rules_show)}** luật thỏa điều kiện "
+            f"(Lift ≥ {user_lift:.1f})."
+        )
+        if not rules_show.empty:
+            hdr_r.download_button(
+                "Tải bảng luật (.csv)",
+                data=rules_show.to_csv(index=False).encode("utf-8-sig"),
+                file_name=f"apriori_rules_sup{user_sup:.2f}_conf{user_conf:.2f}.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
+
         st.markdown(render_html_table(rules_show.head(15)), unsafe_allow_html=True)
 
         if not rules_show.empty:
-            fig_r = px.scatter(
-                rules_show.head(40),
-                x="support",
-                y="confidence",
-                size="kulczynski",
-                color="lift",
-                hover_data=["antecedents", "consequents", "imbalance_ratio"],
-                title="Phân bố luật kết hợp theo Support, Confidence, Lift (Kích thước = Kulczynski)",
-                color_continuous_scale="Viridis",
-            )
-            st.plotly_chart(style_plotly(fig_r, t, height=380), use_container_width=True)
+            rt1, rt2 = st.tabs(["Đồ thị Mạng Luật kết hợp (Network Graph)", "Biểu đồ Phân bố Support–Confidence–Lift"])
+            with rt1:
+                top_net = rules_show.sort_values("lift", ascending=False).head(18)
+                nodes = list(
+                    dict.fromkeys(list(top_net["antecedents"]) + list(top_net["consequents"]))
+                )
+                n_nodes = len(nodes)
+                angles = np.linspace(0, 2 * np.pi, n_nodes, endpoint=False)
+                pos = {node: (np.cos(ang), np.sin(ang)) for node, ang in zip(nodes, angles)}
+
+                edge_x, edge_y = [], []
+                mid_x, mid_y, mid_txt = [], [], []
+                for _, rr in top_net.iterrows():
+                    x0, y0 = pos[rr["antecedents"]]
+                    x1, y1 = pos[rr["consequents"]]
+                    edge_x += [x0, x1, None]
+                    edge_y += [y0, y1, None]
+                    mid_x.append((x0 + x1) / 2)
+                    mid_y.append((y0 + y1) / 2)
+                    mid_txt.append(
+                        f"{rr['antecedents']} → {rr['consequents']}<br>"
+                        f"Conf={rr['confidence']:.2f} | Lift={rr['lift']:.2f} | Kulc={rr['kulczynski']:.2f}"
+                    )
+
+                fig_net = go.Figure()
+                fig_net.add_trace(
+                    go.Scatter(
+                        x=edge_x,
+                        y=edge_y,
+                        mode="lines",
+                        line=dict(width=1.8, color="rgba(59,130,246,0.45)"),
+                        hoverinfo="none",
+                        showlegend=False,
+                    )
+                )
+                fig_net.add_trace(
+                    go.Scatter(
+                        x=mid_x,
+                        y=mid_y,
+                        mode="markers",
+                        marker=dict(size=7, color="#f59e0b", opacity=0.75),
+                        text=mid_txt,
+                        hoverinfo="text",
+                        name="Quan hệ luật (rê chuột để xem)",
+                    )
+                )
+                node_colors = [
+                    "#ef4444"
+                    if nd == "Nhu_cau_Cao"
+                    else ("#10b981" if nd == "Nhu_cau_Thap" else "#3b82f6")
+                    for nd in nodes
+                ]
+                node_sizes = [26 if nd in ("Nhu_cau_Cao", "Nhu_cau_Thap") else 16 for nd in nodes]
+                fig_net.add_trace(
+                    go.Scatter(
+                        x=[pos[nd][0] for nd in nodes],
+                        y=[pos[nd][1] for nd in nodes],
+                        mode="markers+text",
+                        text=nodes,
+                        textposition="top center",
+                        textfont=dict(size=11.5),
+                        marker=dict(size=node_sizes, color=node_colors, line=dict(width=1.5, color="#ffffff")),
+                        hoverinfo="text",
+                        name="Mục điều kiện / Mức nhu cầu",
+                    )
+                )
+                fig_net.update_layout(
+                    title="Đồ thị mạng Top 18 luật kết hợp mạnh nhất theo Lift (Đỏ = Cao điểm, Xanh lá = Thấp điểm)",
+                    xaxis=dict(showgrid=False, zeroline=False, showticklabels=False),
+                    yaxis=dict(showgrid=False, zeroline=False, showticklabels=False),
+                )
+                st.plotly_chart(style_plotly(fig_net, t, height=450), use_container_width=True)
+
+            with rt2:
+                fig_r = px.scatter(
+                    rules_show.head(40),
+                    x="support",
+                    y="confidence",
+                    size="kulczynski",
+                    color="lift",
+                    hover_data=["antecedents", "consequents", "imbalance_ratio"],
+                    title="Phân bố luật kết hợp theo Support, Confidence, Lift (Kích thước = Kulczynski)",
+                    color_continuous_scale="Viridis",
+                )
+                st.plotly_chart(style_plotly(fig_r, t, height=380), use_container_width=True)
 
     # =========================================================================
     # PAGE 5: PHÂN CỤM 24H & CHUỖI THỜI GIAN (CÂU HỎI 3 - CHƯƠNG 5)
     # =========================================================================
     elif clean_page_name == "Phân cụm & Chuỗi thời gian":
-        k_live = st.slider("Chọn số cụm k để chạy trực tiếp K-Means trên biểu đồ 24 giờ", 2, 6, 3)
+        cl_ctl1, cl_ctl2, cl_ctl3 = st.columns([1.4, 1.2, 1.2])
+        algo_choice = cl_ctl1.selectbox(
+            "Thuật toán phân cụm chạy trực tiếp (Live)",
+            options=["K-Means", "Phân cụm phân cấp (Ward)", "DBSCAN (Phát hiện nhiễu)"],
+        )
 
         hour_cols = [f"hr_{h:02d}" for h in range(24)]
         X_day = StandardScaler().fit_transform(daily_clust[hour_cols])
-        km_live = KMeans(n_clusters=k_live, n_init=20, random_state=42)
-        labels_live = km_live.fit_predict(X_day)
-        sil_live = silhouette_score(X_day, labels_live)
 
-        st.success(f"K-Means với **k = {k_live}** đạt **Silhouette Score = {sil_live:.4f}** trên {len(daily_clust)} ngày.")
+        if algo_choice in ("K-Means", "Phân cụm phân cấp (Ward)"):
+            k_live = cl_ctl2.slider("Chọn số cụm k", 2, 6, 3)
+            cl_ctl3.caption("Đề xuất tối ưu từ Elbow & Silhouette: **k = 3**.")
+            if algo_choice == "K-Means":
+                labels_live = KMeans(n_clusters=k_live, n_init=20, random_state=42).fit_predict(X_day)
+            else:
+                labels_live = AgglomerativeClustering(n_clusters=k_live, linkage="ward").fit_predict(X_day)
+            sil_live = silhouette_score(X_day, labels_live)
+            db_live = davies_bouldin_score(X_day, labels_live)
+            st.success(
+                f"**{algo_choice} (k = {k_live})** đạt **Silhouette = {sil_live:.4f}** · "
+                f"**Davies-Bouldin = {db_live:.4f}** trên {len(daily_clust)} ngày."
+            )
+            cluster_names = [f"Cụm {c + 1}" for c in labels_live]
+        else:
+            eps_live = cl_ctl2.slider("Bán kính eps", 2.0, 5.0, 3.2, 0.2)
+            ms_live = cl_ctl3.slider("Số điểm tối thiểu (min_samples)", 4, 15, 8, 1)
+            labels_live = DBSCAN(eps=eps_live, min_samples=ms_live).fit_predict(X_day)
+            n_noise = int((labels_live == -1).sum())
+            n_cl = len(set(labels_live) - {-1})
+            st.info(
+                f"**DBSCAN (eps={eps_live:.1f}, min_samples={ms_live})** tìm thấy **{n_cl}** cụm chính "
+                f"và tách ra **{n_noise}** ngày nhiễu / bất thường."
+            )
+            cluster_names = ["Nhiễu / Ngoại lệ" if c == -1 else f"Cụm {c + 1}" for c in labels_live]
 
         tmp_day = daily_clust.copy()
-        tmp_day["cluster_live"] = [f"Cụm {c + 1}" for c in labels_live]
+        tmp_day["cluster_live"] = cluster_names
         prof_long = (
             tmp_day.groupby("cluster_live")[hour_cols]
             .mean()
@@ -1584,8 +2316,8 @@ def main():
                 y="cnt_mean",
                 color="cluster_live",
                 markers=True,
-                title=f"Biểu đồ phụ tải 24 giờ đại diện của {k_live} cụm ngày",
-                labels={"hr": "Giờ (0–23h)", "cnt_mean": "Lượt thuê TB/giờ", "cluster_live": "Cụm"},
+                title=f"Biểu đồ phụ tải 24 giờ đại diện ({algo_choice})",
+                labels={"hr": "Giờ (0–23h)", "cnt_mean": "Lượt thuê TB/giờ", "cluster_live": "Nhóm"},
             )
             fig_prof.update_xaxes(dtick=2)
             st.plotly_chart(style_plotly(fig_prof, t, height=360), use_container_width=True)
@@ -1600,43 +2332,117 @@ def main():
             )
             st.plotly_chart(style_plotly(fig_pca, t, height=360), use_container_width=True)
 
-        fig_ts = go.Figure()
-        fig_ts.add_trace(
-            go.Scatter(
-                x=ts_daily["dteday"],
-                y=ts_daily["cnt"],
-                name="Tổng lượt/ngày",
-                line=dict(color="rgba(148,163,184,0.45)", width=1.2),
+        ct1, ct2 = st.tabs(["Chân dung Cụm & So sánh 3 Thuật toán", "Đồ thị Chọn k tối ưu (Elbow & Silhouette)"])
+        with ct1:
+            prof_tbl = (
+                tmp_day.groupby("cluster_live")
+                .agg(
+                    so_ngay=("dteday", "count"),
+                    luot_tb=("cnt_total", "mean"),
+                    nhiet_do_tb=("temp_c_mean", "mean"),
+                    ti_le_ngay_lam=("workingday", lambda s: s.mean() * 100.0),
+                )
+                .reset_index()
             )
-        )
-        fig_ts.add_trace(
-            go.Scatter(
-                x=ts_daily["dteday"],
-                y=ts_daily["trend"],
-                name="Xu hướng (Trend)",
-                line=dict(color="#3b82f6", width=2.8),
+            prof_tbl["luot_tb"] = prof_tbl["luot_tb"].round(0).astype(int)
+            prof_tbl["nhiet_do_tb"] = prof_tbl["nhiet_do_tb"].round(1)
+            prof_tbl["ti_le_ngay_lam"] = prof_tbl["ti_le_ngay_lam"].map(lambda v: f"{v:.1f}%")
+            prof_tbl.columns = ["Nhóm / Cụm", "Số ngày", "Lượt thuê TB/ngày", "Nhiệt độ TB (°C)", "% Ngày làm việc"]
+
+            cc1, cc2 = st.columns(2)
+            with cc1:
+                st.markdown(f"**Chân dung cụm trực tiếp ({algo_choice})**")
+                st.markdown(render_html_table(prof_tbl), unsafe_allow_html=True)
+            with cc2:
+                st.markdown("**Đối chiếu chuẩn 3 thuật toán phân cụm (Báo cáo D4c)**")
+                st.markdown(render_html_table(cl_cmp.fillna("—")), unsafe_allow_html=True)
+
+        with ct2:
+            fig_ks = make_subplots(specs=[[{"secondary_y": True}]])
+            fig_ks.add_trace(
+                go.Scatter(
+                    x=k_sel["k"],
+                    y=k_sel["inertia_wcss"],
+                    mode="lines+markers",
+                    name="Elbow (WCSS)",
+                    line=dict(color="#3b82f6", width=2.5),
+                ),
+                secondary_y=False,
             )
-        )
-        anom_pts = ts_daily[ts_daily["is_anomaly"]]
-        fig_ts.add_trace(
-            go.Scatter(
-                x=anom_pts["dteday"],
-                y=anom_pts["cnt"],
-                mode="markers",
-                name="Ngày bất thường (|Z| ≥ 2.5)",
-                marker=dict(color="#ef4444", size=9),
+            fig_ks.add_trace(
+                go.Scatter(
+                    x=k_sel["k"],
+                    y=k_sel["silhouette"],
+                    mode="lines+markers",
+                    name="Silhouette Score",
+                    line=dict(color="#10b981", width=2.5),
+                ),
+                secondary_y=True,
             )
-        )
-        fig_ts.update_layout(
-            title=f"Tăng trưởng +{d4c_sum['time_series']['yoy_growth_pct']:.1f}% (2011→2012) & phát hiện {len(anom_pts)} ngày bất thường (Bão Sandy 29/10/2012)",
-            xaxis_title="Ngày",
-            yaxis_title="Tổng lượt thuê/ngày",
-        )
-        st.plotly_chart(style_plotly(fig_ts, t, height=380), use_container_width=True)
-        with st.expander("Xem bảng chi tiết 16 ngày bất thường"):
-            anom_disp = anomalies.copy()
-            anom_disp["temp_c"] = anom_disp["temp_c"].round(1)
-            st.markdown(render_html_table(anom_disp), unsafe_allow_html=True)
+            fig_ks.add_vline(x=3, line_dash="dash", line_color="#ef4444", annotation_text="k = 3 tối ưu")
+            fig_ks.update_layout(title="Chọn số cụm k = 3: Điểm gập khuỷu Elbow & Silhouette đạt đỉnh (0.3816)")
+            fig_ks.update_xaxes(title_text="Số cụm k")
+            fig_ks.update_yaxes(title_text="Inertia (WCSS)", secondary_y=False)
+            fig_ks.update_yaxes(title_text="Silhouette Score", secondary_y=True)
+            st.plotly_chart(style_plotly(fig_ks, t, height=340), use_container_width=True)
+
+        ts_t1, ts_t2 = st.tabs(["Xu hướng & Phát hiện Bất thường (Rolling Z-Score)", "Phân rã Chuỗi thời gian (Trend / Seasonal / Residual)"])
+        with ts_t1:
+            z_thr = st.slider("Ngưỡng phát hiện bất thường |Rolling Z-Score|", 1.5, 3.5, 2.5, 0.1)
+            anom_pts = ts_daily[ts_daily["rolling_zscore"].abs() >= z_thr]
+
+            fig_ts = go.Figure()
+            fig_ts.add_trace(
+                go.Scatter(
+                    x=ts_daily["dteday"],
+                    y=ts_daily["cnt"],
+                    name="Tổng lượt/ngày",
+                    line=dict(color="rgba(148,163,184,0.45)", width=1.2),
+                )
+            )
+            fig_ts.add_trace(
+                go.Scatter(
+                    x=ts_daily["dteday"],
+                    y=ts_daily["trend"],
+                    name="Xu hướng (Trend)",
+                    line=dict(color="#3b82f6", width=2.8),
+                )
+            )
+            fig_ts.add_trace(
+                go.Scatter(
+                    x=anom_pts["dteday"],
+                    y=anom_pts["cnt"],
+                    mode="markers",
+                    name=f"Ngày bất thường (|Z| ≥ {z_thr:.1f})",
+                    marker=dict(color="#ef4444", size=9),
+                )
+            )
+            fig_ts.update_layout(
+                title=f"Tăng trưởng +{d4c_sum['time_series']['yoy_growth_pct']:.1f}% (2011→2012) & phát hiện {len(anom_pts)} ngày bất thường",
+                xaxis_title="Ngày",
+                yaxis_title="Tổng lượt thuê/ngày",
+            )
+            st.plotly_chart(style_plotly(fig_ts, t, height=380), use_container_width=True)
+            with st.expander(f"Xem bảng chi tiết {len(anom_pts)} ngày bất thường (|Z| ≥ {z_thr:.1f})"):
+                anom_disp = anom_pts[["dteday", "cnt", "temp_c", "weathersit_max", "rolling_zscore"]].copy()
+                anom_disp["dteday"] = anom_disp["dteday"].dt.strftime("%Y-%m-%d")
+                anom_disp["temp_c"] = anom_disp["temp_c"].round(1)
+                anom_disp["rolling_zscore"] = anom_disp["rolling_zscore"].round(2)
+                st.markdown(render_html_table(anom_disp), unsafe_allow_html=True)
+
+        with ts_t2:
+            fig_dec = make_subplots(
+                rows=3,
+                cols=1,
+                shared_xaxes=True,
+                vertical_spacing=0.08,
+                subplot_titles=("Xu hướng dài hạn (Trend)", "Mùa vụ tuần hoàn (Seasonal)", "Phần dư nhiễu (Residual)"),
+            )
+            fig_dec.add_trace(go.Scatter(x=ts_daily["dteday"], y=ts_daily["trend"], line=dict(color="#3b82f6", width=2.2), name="Trend"), row=1, col=1)
+            fig_dec.add_trace(go.Scatter(x=ts_daily["dteday"], y=ts_daily["seasonal"], line=dict(color="#10b981", width=1.6), name="Seasonal"), row=2, col=1)
+            fig_dec.add_trace(go.Scatter(x=ts_daily["dteday"], y=ts_daily["resid"], line=dict(color="#f59e0b", width=1.2), name="Residual"), row=3, col=1)
+            fig_dec.update_layout(showlegend=False, title="Phân rã chuỗi thời gian cộng tính (Additive Decomposition)")
+            st.plotly_chart(style_plotly(fig_dec, t, height=480), use_container_width=True)
 
     # =========================================================================
     # PAGE 6: SỨC KHỎE DỮ LIỆU (D2-D3)
@@ -1676,6 +2482,62 @@ def main():
         with c2:
             st.markdown("**Báo cáo sức khỏe SAU xử lý (D3) & So sánh nội suy**")
             st.markdown(render_html_table(df_after), unsafe_allow_html=True)
+
+        p1, p2 = st.columns(2)
+        with p1:
+            pca_info = ha["pca_summary"]
+            pcs = [f"PC{i+1}" for i in range(len(pca_info["explained_variance_ratio"]))]
+            evr = [v * 100.0 for v in pca_info["explained_variance_ratio"]]
+            cum = [v * 100.0 for v in pca_info["cumulative_variance_ratio"]]
+            fig_pca_scree = go.Figure()
+            fig_pca_scree.add_trace(go.Bar(x=pcs, y=evr, name="Phương sai từng PC (%)", marker_color="#3b82f6"))
+            fig_pca_scree.add_trace(
+                go.Scatter(x=pcs, y=cum, mode="lines+markers", name="Phương sai tích lũy (%)", line=dict(color="#10b981", width=2.6))
+            )
+            fig_pca_scree.add_hline(y=85, line_dash="dash", line_color="#ef4444", annotation_text="Ngưỡng 85%")
+            fig_pca_scree.update_layout(
+                title="PCA Scree Plot: 4 thành phần chính giữ lại 91.08% thông tin",
+                xaxis_title="Thành phần chính",
+                yaxis_title="Tỉ lệ phương sai (%)",
+            )
+            st.plotly_chart(style_plotly(fig_pca_scree, t, height=360), use_container_width=True)
+
+        with p2:
+            imp_df = pd.DataFrame(
+                [
+                    ("Nội suy tuyến tính theo thời gian", imp["method_1_linear_interpolation"]["MAE_kmh"], imp["method_1_linear_interpolation"]["RMSE_kmh"]),
+                    ("Trung vị theo nhóm (Tháng × Giờ)", imp["method_2_group_median_mnth_hr"]["MAE_kmh"], imp["method_2_group_median_mnth_hr"]["RMSE_kmh"]),
+                ],
+                columns=["Phương pháp điền windspeed=0", "MAE (km/h)", "RMSE (km/h)"],
+            )
+            imp_melt = imp_df.melt(id_vars="Phương pháp điền windspeed=0", var_name="Độ đo", value_name="Sai số (km/h)")
+            fig_imp = px.bar(
+                imp_melt,
+                x="Phương pháp điền windspeed=0",
+                y="Sai số (km/h)",
+                color="Độ đo",
+                barmode="group",
+                text_auto=".2f",
+                title="Nội suy tuyến tính giảm 40% RMSE so với điền trung vị (1.519 mẫu che ẩn)",
+                color_discrete_sequence=["#3b82f6", "#f59e0b"],
+            )
+            st.plotly_chart(style_plotly(fig_imp, t, height=360), use_container_width=True)
+
+        ex_l, ex_r = st.columns([3, 1])
+        ex_l.markdown(f"**Xem trước dữ liệu sạch theo bộ lọc hiện tại ({len(df_f):,} bản ghi)**")
+        ex_r.download_button(
+            "Tải dữ liệu đã lọc (.csv)",
+            data=df_f.to_csv(index=False).encode("utf-8-sig"),
+            file_name="bike_sharing_filtered_clean.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
+        preview_cols = ["datetime", "season_label", "day_type", "weather_label", "temp_c", "hum_pct", "windspeed_kmh", "casual", "registered", "cnt"]
+        prev_df = df_f[preview_cols].head(12).copy()
+        prev_df["datetime"] = prev_df["datetime"].dt.strftime("%Y-%m-%d %H:%M")
+        prev_df["temp_c"] = prev_df["temp_c"].round(1)
+        prev_df["windspeed_kmh"] = prev_df["windspeed_kmh"].round(1)
+        st.markdown(render_html_table(prev_df), unsafe_allow_html=True)
 
 
 if __name__ == "__main__":
