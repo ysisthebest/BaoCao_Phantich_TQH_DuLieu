@@ -1443,7 +1443,7 @@ def main():
         w_live = cur_hn["weather_live"]
         aq_live = cur_hn["aq_live"]
 
-        with st.expander("Tham số quy đổi đội xe Hà Nội", expanded=False):
+        with st.expander("Tham số quy đổi & kịch bản vận hành", expanded=False):
             sc1, sc2, sc3 = st.columns(3)
             hn_fleet_size = sc1.slider(
                 "Tổng số xe toàn thành phố (TNGo 2023: 1.000 xe)",
@@ -1465,6 +1465,28 @@ def main():
                 disabled=not aq_live,
                 key="hn_aqi_adj",
             )
+            sc4, sc5, sc6 = st.columns(3)
+            event_pct = sc4.slider(
+                "Biến động nhu cầu sự kiện đột xuất (%)",
+                min_value=-40,
+                max_value=60,
+                value=0,
+                step=5,
+            )
+            avail_pct = sc5.slider(
+                "Tỉ lệ đội xe sẵn sàng hoạt động (%)",
+                min_value=50,
+                max_value=100,
+                value=100,
+                step=5,
+            )
+            fare_vnd = sc6.number_input(
+                "Giá vé bình quân / lượt (VNĐ, TNGo 5.000đ/30 phút)",
+                min_value=1000,
+                max_value=30000,
+                value=5000,
+                step=1000,
+            )
             st.caption(
                 f"Quy đổi tuyến tính theo số xe: mô hình huấn luyện trên Capital Bikeshare năm 2012 "
                 f"(khoảng {fmt_vi_int(CAPITAL_BIKESHARE_2012_FLEET)} xe), nhân tỉ lệ "
@@ -1475,9 +1497,11 @@ def main():
             )
 
         scale_ratio = hn_fleet_size / CAPITAL_BIKESHARE_2012_FLEET
+        eff_hourly_cap = int(round(hn_hourly_cap * avail_pct / 100.0))
+        event_mult = 1.0 + event_pct / 100.0
         X_hn_48 = build_model_features_from_weather(df_w48)
-        raw_cas = np.clip(rf_casual.predict(X_hn_48), 0, None) * scale_ratio
-        raw_reg = np.clip(rf_registered.predict(X_hn_48), 0, None) * scale_ratio
+        raw_cas = np.clip(rf_casual.predict(X_hn_48), 0, None) * scale_ratio * event_mult
+        raw_reg = np.clip(rf_registered.predict(X_hn_48), 0, None) * scale_ratio * event_mult
         aqi_mult = df_w48["aqi_factor"].values if (apply_aqi_adj and aq_live) else np.ones(len(df_w48))
 
         df_fc = df_w48.copy()
@@ -1491,7 +1515,19 @@ def main():
         df_fc["pred_casual"] = np.round(raw_cas * aqi_mult, 0).astype(int)
         df_fc["pred_registered"] = np.round(raw_reg * aqi_mult, 0).astype(int)
         df_fc["pred_total"] = df_fc["pred_casual"] + df_fc["pred_registered"]
-        df_fc["shortage"] = np.maximum(df_fc["pred_total"] - hn_hourly_cap, 0)
+
+        # Tính số xe đã được người dùng lập phiếu bổ sung trong phiên làm việc
+        if "hn_dispatch_tickets" not in st.session_state:
+            st.session_state["hn_dispatch_tickets"] = []
+        added_by_slot: dict[str, int] = {}
+        for tk in st.session_state["hn_dispatch_tickets"]:
+            added_by_slot[tk["slot"]] = added_by_slot.get(tk["slot"], 0) + int(tk["qty"])
+
+        df_fc["slot_label"] = df_fc["datetime"].dt.strftime("%d/%m %H:%M")
+        df_fc["xe_bo_sung"] = df_fc["slot_label"].map(lambda s: added_by_slot.get(s, 0))
+        df_fc["eff_cap"] = eff_hourly_cap + df_fc["xe_bo_sung"]
+        df_fc["shortage_raw"] = np.maximum(df_fc["pred_total"] - eff_hourly_cap, 0)
+        df_fc["shortage"] = np.maximum(df_fc["pred_total"] - df_fc["eff_cap"], 0)
         hn_peak_thr = mod_sum["split_info"]["peak_threshold_train_q75"] * scale_ratio
 
         # Tách riêng cột Điều xe (ưu tiên nhu cầu thực) và cột Cảnh báo môi trường
@@ -1516,20 +1552,20 @@ def main():
         df_fc["dieu_xe"] = df_fc.apply(_dispatch_action, axis=1)
         df_fc["canh_bao_mt"] = df_fc.apply(_env_warning, axis=1)
 
-        # Câu kết luận ngắn đặt ngay đầu trang
+        # Câu kết luận ngắn đặt ngay đầu trang (tự cập nhật khi người dùng lập phiếu điều xe)
         short_df = df_fc[df_fc["shortage"] > 0]
         peak_row = df_fc.loc[int(df_fc["pred_total"].idxmax())]
         if not short_df.empty:
             worst_row = short_df.loc[int(short_df["shortage"].idxmax())]
             lead_msg = (
-                f"{worst_row['datetime'].strftime('%Hh ngày %d/%m')} thiếu {fmt_vi_int(worst_row['shortage'])} xe "
+                f"{worst_row['datetime'].strftime('%Hh ngày %d/%m')} còn thiếu {fmt_vi_int(worst_row['shortage'])} xe "
                 f"(dự báo {fmt_vi_int(worst_row['pred_total'])} lượt/giờ). "
-                f"Tổng cộng {len(short_df)} khung giờ vượt công suất {fmt_vi_int(hn_hourly_cap)} xe/giờ trong 48 giờ tới."
+                f"Tổng cộng {len(short_df)} khung giờ vượt công suất {fmt_vi_int(eff_hourly_cap)} xe/giờ trong 48 giờ tới."
             )
             lead_warn = True
         else:
             lead_msg = (
-                f"48 giờ tới chưa vượt công suất {fmt_vi_int(hn_hourly_cap)} xe/giờ. "
+                f"48 giờ tới đáp ứng đủ công suất {fmt_vi_int(eff_hourly_cap)} xe/giờ. "
                 f"Mức cao nhất rơi vào {peak_row['datetime'].strftime('%Hh ngày %d/%m')} "
                 f"với {fmt_vi_int(peak_row['pred_total'])} lượt/giờ."
             )
@@ -1605,7 +1641,7 @@ def main():
             )
 
         data_tag = "" if w_live else " (dữ liệu mô phỏng)"
-        hn_t1, hn_t2 = st.tabs(["Biểu đồ 48 giờ", "Lịch điều xe"])
+        hn_t1, hn_t2, hn_t3 = st.tabs(["Biểu đồ 48 giờ", "Lịch điều xe", "Lập phiếu điều xe"])
 
         with hn_t1:
             # Biểu đồ 1: Dự báo lượt thuê 48 giờ (không ghép trục phụ để tránh số lẻ rối mắt)
@@ -1627,11 +1663,11 @@ def main():
                 )
             )
             fig_fc.add_hline(
-                y=hn_hourly_cap,
+                y=eff_hourly_cap,
                 line_dash="dash",
                 line_color="#ef4444",
                 line_width=2,
-                annotation_text=f"Công suất {fmt_vi_int(hn_hourly_cap)} xe/giờ",
+                annotation_text=f"Công suất {fmt_vi_int(eff_hourly_cap)} xe/giờ",
                 annotation_position="top left",
             )
             fig_fc.update_layout(
@@ -1809,6 +1845,105 @@ def main():
                 use_container_width=True,
             )
             st.markdown(render_plain_table(fc_tbl), unsafe_allow_html=True)
+
+        with hn_t3:
+            # Tác động thực tế của các phiếu điều xe người dùng đã lập
+            raw_lost_trips = int(df_fc["shortage_raw"].sum())
+            rem_lost_trips = int(df_fc["shortage"].sum())
+            saved_trips = max(raw_lost_trips - rem_lost_trips, 0)
+            saved_rev = saved_trips * int(fare_vnd)
+
+            tk_k1, tk_k2, tk_k3 = st.columns(3)
+            with tk_k1:
+                st.markdown(
+                    render_flat_kpi(
+                        "Số phiếu đã lập",
+                        f"{len(st.session_state['hn_dispatch_tickets'])} phiếu",
+                        f"Tổng {fmt_vi_int(sum(int(x['qty']) for x in st.session_state['hn_dispatch_tickets']))} lượt xe đã điều bổ sung",
+                    ),
+                    unsafe_allow_html=True,
+                )
+            with tk_k2:
+                st.markdown(
+                    render_flat_kpi(
+                        "Lượt thuê giữ lại được",
+                        f"{fmt_vi_int(saved_trips)} lượt",
+                        f"Giảm thiếu từ {fmt_vi_int(raw_lost_trips)} xuống {fmt_vi_int(rem_lost_trips)} lượt",
+                        warn=bool(rem_lost_trips > 0),
+                    ),
+                    unsafe_allow_html=True,
+                )
+            with tk_k3:
+                st.markdown(
+                    render_flat_kpi(
+                        "Doanh thu giữ lại ước tính",
+                        f"{fmt_vi_int(saved_rev)} đ",
+                        f"Tính theo giá bình quân {fmt_vi_int(fare_vnd)} đ/lượt",
+                    ),
+                    unsafe_allow_html=True,
+                )
+
+            st.markdown("**Tạo phiếu điều xe cho ca trực**")
+            slot_options = df_fc["slot_label"].tolist()
+            default_slot_idx = (
+                slot_options.index(short_df.iloc[0]["slot_label"])
+                if not short_df.empty
+                else int(df_fc["pred_total"].idxmax())
+            )
+            with st.form("form_dispatch_ticket", clear_on_submit=False):
+                f1, f2, f3, f4 = st.columns([1.2, 1.5, 0.9, 1.1])
+                tk_slot = f1.selectbox("Khung giờ cần bổ sung", options=slot_options, index=default_slot_idx)
+                tk_area = f2.selectbox(
+                    "Khu vực nhận xe",
+                    options=[
+                        "Ga Metro Cát Linh – Cầu Giấy",
+                        "Cụm ĐH Điện Lực – Hoàng Quốc Việt",
+                        "Hoàn Kiếm – Hồ Gươm",
+                        "Trục ven Hồ Tây",
+                        "Đống Đa – Hai Bà Trưng",
+                    ],
+                )
+                sel_short = int(df_fc.loc[df_fc["slot_label"] == tk_slot, "shortage"].iloc[0])
+                tk_qty = f3.number_input(
+                    "Số xe bổ sung",
+                    min_value=5,
+                    max_value=500,
+                    value=max(sel_short, 20),
+                    step=5,
+                )
+                tk_team = f4.selectbox("Tổ phụ trách", options=["Tổ xe tải 1", "Tổ xe tải 2", "Tổ kỹ thuật"])
+                tk_note = st.text_input("Ghi chú điều phối (tùy chọn)", placeholder="Ví dụ: ưu tiên bổ sung trước 15 phút")
+                submitted = st.form_submit_button("Thêm vào phiếu ca trực", use_container_width=False)
+                if submitted:
+                    st.session_state["hn_dispatch_tickets"].append(
+                        {
+                            "slot": tk_slot,
+                            "area": tk_area,
+                            "qty": int(tk_qty),
+                            "team": tk_team,
+                            "note": tk_note.strip() or "—",
+                        }
+                    )
+                    st.rerun()
+
+            if st.session_state["hn_dispatch_tickets"]:
+                tk_df = pd.DataFrame(st.session_state["hn_dispatch_tickets"])
+                tk_df.columns = ["Khung giờ", "Khu vực nhận xe", "Số xe bổ sung", "Tổ phụ trách", "Ghi chú"]
+                act1, act2, act3 = st.columns([2.4, 1.0, 0.8])
+                act1.markdown(f"**Danh sách phiếu đã giao ({len(tk_df)} lệnh)**")
+                act2.download_button(
+                    "Xuất phiếu ca trực (.csv)",
+                    data=tk_df.to_csv(index=False).encode("utf-8-sig"),
+                    file_name="phieu_dieu_xe_ca_truc_ha_noi.csv",
+                    mime="text/csv",
+                    use_container_width=True,
+                )
+                if act3.button("Xóa tất cả", use_container_width=True, key="btn_clear_tickets"):
+                    st.session_state["hn_dispatch_tickets"] = []
+                    st.rerun()
+                st.markdown(render_plain_table(tk_df), unsafe_allow_html=True)
+            else:
+                st.caption("Chưa có phiếu điều xe nào. Chọn khung giờ thiếu xe ở trên rồi bấm Thêm vào phiếu ca trực.")
 
     # =========================================================================
     # PAGE 3: BIỂU ĐỒ & THỜI TIẾT (CÂU HỎI 1)
