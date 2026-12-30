@@ -85,7 +85,7 @@ def fetch_live_weather_48h(city_key: str) -> Tuple[pd.DataFrame, Dict[str, Any],
         f"latitude={cfg['lat']}&longitude={cfg['lon']}"
         f"&hourly=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code"
         f"&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code"
-        f"&forecast_days=2&timezone=auto"
+        f"&forecast_days=3&timezone=auto"
     )
     try:
         raw = _fetch_json(url, timeout=7)
@@ -98,13 +98,19 @@ def fetch_live_weather_48h(city_key: str) -> Tuple[pd.DataFrame, Dict[str, Any],
                 "windspeed_kmh": pd.to_numeric(hr_data["wind_speed_10m"], errors="coerce"),
                 "wmo_code": pd.to_numeric(pd.Series(hr_data["weather_code"]), errors="coerce").fillna(1).astype(int),
             }
-        ).head(48)
+        )
+        cur = raw.get("current", {})
+        cur_time_str = cur.get("time")
+        if cur_time_str:
+            cur_floor = pd.to_datetime(cur_time_str).floor("h")
+            df_w = df_w[df_w["datetime"] >= cur_floor].head(48).reset_index(drop=True)
+        else:
+            df_w = df_w.head(48).reset_index(drop=True)
 
         mapped = df_w["wmo_code"].map(map_wmo_to_weathersit)
         df_w["weathersit_clean"] = [m[0] for m in mapped]
         df_w["weather_label"] = [m[1] for m in mapped]
 
-        cur = raw.get("current", {})
         cur_wmo = int(cur.get("weather_code", df_w["wmo_code"].iloc[0]))
         cur_ws, cur_wlbl = map_wmo_to_weathersit(cur_wmo)
         current_info = {
@@ -328,12 +334,14 @@ def generate_rebalancing_plan(
     low_dock_thr: int = 2,
     n_trucks: int = 6,
     truck_capacity: int = 15,
-) -> pd.DataFrame:
+    max_distance_km: float = 5.0,
+) -> Tuple[pd.DataFrame, list]:
     """
-    Thuật toán ghép cặp điều phối thực tế (Haversine Nearest-Neighbor):
+    Thuật toán ghép cặp điều phối thực tế (Haversine Nearest-Neighbor có giới hạn bán kính):
     - Tìm các trạm CẠN XE (num_bikes_available <= low_bike_thr) cần bơm gấp.
     - Tìm các trạm ĐẦY BẾN / DƯ XE (num_docks_available <= low_dock_thr hoặc >75% sức chứa).
-    - Ghép mỗi trạm thiếu với trạm thừa gần nhất và sinh lệnh vận chuyển cho từng xe tải.
+    - Ghép mỗi trạm thiếu với trạm thừa gần nhất trong phạm vi max_distance_km để tối ưu chi phí vận hành.
+    Trả về: (plan_df, routes_list để vẽ trực tiếp tuyến xe tải lên bản đồ).
     """
     needy = df_stations[df_stations["num_bikes_available"] <= low_bike_thr].copy()
     needy = needy.sort_values(["num_bikes_available", "capacity"], ascending=[True, False])
@@ -347,35 +355,37 @@ def generate_rebalancing_plan(
     )
     surplus = surplus[surplus["spare_bikes"] >= 3].copy()
 
+    empty_df = pd.DataFrame(
+        columns=[
+            "Xe tải",
+            "Mức ưu tiên",
+            "Trạm lấy xe (Đang dư)",
+            "Trạm giao xe (Đang cạn)",
+            "Số xe chuyển",
+            "Quãng đường (km)",
+            "Trạng thái sau điều phối",
+        ]
+    )
     if needy.empty or surplus.empty:
-        return pd.DataFrame(
-            columns=[
-                "Xe tải",
-                "Mức ưu tiên",
-                "Trạm lấy xe (Đang dư)",
-                "Trạm giao xe (Đang cạn)",
-                "Số xe chuyển",
-                "Quãng đường (km)",
-                "Trạng thái sau điều phối",
-            ]
-        )
+        return empty_df, []
 
     plan_rows = []
+    routes = []
     used_surplus: Dict[str, int] = dict(zip(surplus["station_id"], surplus["spare_bikes"]))
 
-    for idx_n, (_, dst) in enumerate(needy.head(n_trucks * 2).iterrows()):
+    for _, dst in needy.iterrows():
         if len(plan_rows) >= n_trucks:
             break
         need_qty = int(max(min(math.ceil(dst["capacity"] * 0.45) - dst["num_bikes_available"], truck_capacity), 4))
 
         best_src = None
-        best_dist = 9999.0
+        best_dist = max_distance_km + 1e-6
         for _, src in surplus.iterrows():
             sid = src["station_id"]
             if sid == dst["station_id"] or used_surplus.get(sid, 0) < 3:
                 continue
             d_km = _haversine_km(src["lat"], src["lon"], dst["lat"], dst["lon"])
-            if d_km < best_dist:
+            if d_km <= max_distance_km and d_km < best_dist:
                 best_dist = d_km
                 best_src = src
 
@@ -386,10 +396,11 @@ def generate_rebalancing_plan(
         move_qty = int(min(need_qty, used_surplus[sid], truck_capacity))
         used_surplus[sid] -= move_qty
 
+        truck_name = f"Xe tải #{len(plan_rows) + 1:02d}"
         priority = "KHẨN CẤP (0 xe)" if dst["num_bikes_available"] == 0 else "ƯU TIÊN CAO"
         plan_rows.append(
             {
-                "Xe tải": f"Xe tải #{len(plan_rows) + 1:02d}",
+                "Xe tải": truck_name,
                 "Mức ưu tiên": priority,
                 "Trạm lấy xe (Đang dư)": f"{best_src['name']} ({int(best_src['num_bikes_available'])}/{int(best_src['capacity'])} xe)",
                 "Trạm giao xe (Đang cạn)": f"{dst['name']} ({int(dst['num_bikes_available'])}/{int(dst['capacity'])} xe)",
@@ -398,5 +409,18 @@ def generate_rebalancing_plan(
                 "Trạng thái sau điều phối": f"Trạm nhận tăng lên {int(dst['num_bikes_available']) + move_qty} xe",
             }
         )
+        routes.append(
+            {
+                "truck": truck_name,
+                "src_name": best_src["name"],
+                "src_lat": float(best_src["lat"]),
+                "src_lon": float(best_src["lon"]),
+                "dst_name": dst["name"],
+                "dst_lat": float(dst["lat"]),
+                "dst_lon": float(dst["lon"]),
+                "move_qty": move_qty,
+                "dist_km": round(best_dist, 2),
+            }
+        )
 
-    return pd.DataFrame(plan_rows)
+    return (pd.DataFrame(plan_rows) if plan_rows else empty_df), routes

@@ -801,14 +801,16 @@ def inject_adminator_css(t: dict) -> None:
         color: {t["pill_active_text"]} !important;
         border-bottom: 2px solid #3b82f6 !important;
     }}
-    div[data-testid="stDownloadButton"] > button {{
+    div[data-testid="stDownloadButton"] > button,
+    [data-testid="stMain"] .stButton > button {{
         background: {t["input_bg"]} !important;
         color: {t["text_primary"]} !important;
         border: 1px solid {t["input_border"]} !important;
         border-radius: 10px !important;
         font-weight: 600 !important;
     }}
-    div[data-testid="stDownloadButton"] > button:hover {{
+    div[data-testid="stDownloadButton"] > button:hover,
+    [data-testid="stMain"] .stButton > button:hover {{
         border-color: #3b82f6 !important;
         background: {t["hover_bg"]} !important;
     }}
@@ -1082,12 +1084,17 @@ def main():
         & df["weather_label"].isin(weathers)
     ]
 
+    topbar_right = (
+        "Live Ops · Open-Meteo & GBFS Realtime"
+        if clean_page_name == "Vận hành Realtime (Live)"
+        else f"Capital Bikeshare · {len(df_f):,} giờ được lọc"
+    )
     st.markdown(
         _clean_html(
             f"""
             <div class="adm-topbar">
             <div class="adm-breadcrumb">Workspace &nbsp;›&nbsp; <b>{clean_page_name}</b></div>
-            <div class="adm-badge-top">Capital Bikeshare · {len(df_f):,} giờ được lọc</div>
+            <div class="adm-badge-top">{topbar_right}</div>
             </div>
             """
         ),
@@ -1496,6 +1503,15 @@ def main():
         )
 
         with live_t1:
+            plan_df, dispatch_routes = generate_rebalancing_plan(
+                df_st,
+                low_bike_thr=low_bike_thr,
+                low_dock_thr=low_dock_thr,
+                n_trucks=n_trucks,
+                truck_capacity=truck_cap,
+                max_distance_km=5.0,
+            )
+
             st_filter = st.pills(
                 "Lọc trạng thái trạm trên bản đồ",
                 options=["Cạn xe (Cần bơm gấp)", "Sắp cạn (Theo dõi)", "Ổn định", "Đầy bến (Cần rút xe)"],
@@ -1513,8 +1529,8 @@ def main():
                     lon="lon",
                     color="trang_thai",
                     size="capacity",
-                    size_max=15,
-                    zoom=11.5 if cfg_city["has_gbfs"] else 12.2,
+                    size_max=14,
+                    zoom=11.6 if cfg_city["has_gbfs"] else 12.2,
                     center=dict(lat=cfg_city["lat"], lon=cfg_city["lon"]),
                     hover_name="name",
                     hover_data={
@@ -1526,6 +1542,14 @@ def main():
                         "lat": False,
                         "lon": False,
                     },
+                    labels={
+                        "trang_thai": "Trạng thái",
+                        "num_bikes_available": "Xe sẵn sàng",
+                        "num_ebikes_available": "Xe điện (e-bike)",
+                        "num_docks_available": "Chỗ trống",
+                        "capacity": "Sức chứa bến",
+                        "fill_pct": "Tỉ lệ đầy (%)",
+                    },
                     color_discrete_map={
                         "Cạn xe (Cần bơm gấp)": "#ef4444",
                         "Sắp cạn (Theo dõi)": "#f59e0b",
@@ -1533,22 +1557,58 @@ def main():
                         "Đầy bến (Cần rút xe)": "#8b5cf6",
                     },
                     map_style="carto-darkmatter" if t["is_dark"] else "open-street-map",
-                    title=f"Bản đồ trạng thái {len(df_map):,} trạm xe đạp thực tế tại {cur_w['city']}",
+                    title=f"Bản đồ {len(df_map):,} trạm thực tế tại {cur_w['city']} & {len(dispatch_routes)} tuyến xe tải điều phối (≤ 5 km)",
                 )
-                fig_map.update_layout(margin=dict(l=0, r=0, t=44, b=0), height=470)
-                st.plotly_chart(style_plotly(fig_map, t, height=440), use_container_width=True)
 
-            # Lệnh điều phối tự động theo khoảng cách GPS Haversine
-            plan_df = generate_rebalancing_plan(
-                df_st,
-                low_bike_thr=low_bike_thr,
-                low_dock_thr=low_dock_thr,
-                n_trucks=n_trucks,
-                truck_capacity=truck_cap,
-            )
+                # Vẽ trực tiếp các tuyến xe tải điều phối (nối Trạm lấy xe -> Trạm cạn xe) lên bản đồ
+                if dispatch_routes:
+                    r_lats, r_lons, r_txts = [], [], []
+                    for rt in dispatch_routes:
+                        r_lats.extend([rt["src_lat"], rt["dst_lat"], None])
+                        r_lons.extend([rt["src_lon"], rt["dst_lon"], None])
+                        r_txts.extend(
+                            [
+                                f"{rt['truck']}: Lấy {rt['move_qty']} xe tại {rt['src_name']} → {rt['dst_name']} ({rt['dist_km']} km)",
+                                f"{rt['truck']}: Giao {rt['move_qty']} xe tới {rt['dst_name']} ({rt['dist_km']} km)",
+                                "",
+                            ]
+                        )
+                    fig_map.add_trace(
+                        go.Scattermap(
+                            lat=r_lats,
+                            lon=r_lons,
+                            mode="lines+markers",
+                            name="Tuyến xe tải điều phối",
+                            line=dict(width=3.2, color="#38bdf8"),
+                            marker=dict(size=7, color="#38bdf8"),
+                            text=r_txts,
+                            hoverinfo="text",
+                        )
+                    )
+
+                fig_map.update_layout(
+                    paper_bgcolor="rgba(0,0,0,0)",
+                    font=dict(family="Inter, sans-serif", color=t["text_primary"], size=13.5),
+                    title=dict(font=dict(color=t["text_primary"], size=16), x=0.01, y=0.98),
+                    margin=dict(l=0, r=0, t=48, b=0),
+                    height=500,
+                    legend=dict(
+                        orientation="h",
+                        yanchor="bottom",
+                        y=0.01,
+                        xanchor="left",
+                        x=0.01,
+                        bgcolor="rgba(15,20,34,0.78)" if t["is_dark"] else "rgba(255,255,255,0.88)",
+                        bordercolor=t["card_border"],
+                        borderwidth=1,
+                        font=dict(color=t["text_primary"], size=12.5),
+                    ),
+                )
+                st.plotly_chart(fig_map, use_container_width=True)
+
             pl_l, pl_r = st.columns([3, 1])
             pl_l.markdown(
-                f"**Lệnh điều phối xe tải tự động (Haversine Nearest-Neighbor · {len(plan_df)} tuyến ưu tiên nhất)**"
+                f"**Lệnh điều phối xe tải tự động (Haversine Nearest-Neighbor · bán kính ≤ 5 km · {len(plan_df)} tuyến ưu tiên)**"
             )
             if not plan_df.empty:
                 pl_r.download_button(
