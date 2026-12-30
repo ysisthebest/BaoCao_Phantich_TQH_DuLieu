@@ -28,9 +28,14 @@ from src.apriori_scratch import (
 )
 from src.realtime_ops import (
     CAPITAL_BIKESHARE_2012_FLEET,
+    HANOI_LAT,
+    HANOI_LON,
     TNGO_HANOI_2023_FLEET,
+    allocate_hanoi_stations_for_hour,
+    build_hanoi_map_routes,
     build_model_features_from_weather,
     fetch_hanoi_forecast_48h,
+    find_nearest_surplus_stations,
 )
 
 ROOT = Path(__file__).resolve().parent
@@ -1641,7 +1646,235 @@ def main():
             )
 
         data_tag = "" if w_live else " (dữ liệu mô phỏng)"
-        hn_t1, hn_t2, hn_t3 = st.tabs(["Biểu đồ 48 giờ", "Lịch điều xe", "Lập phiếu điều xe"])
+        hn_t0, hn_t1, hn_t2, hn_t3 = st.tabs(
+            ["Bản đồ điều phối", "Biểu đồ 48 giờ", "Lịch điều xe", "Lập phiếu điều xe"]
+        )
+
+        with hn_t0:
+            slot_list = df_fc["slot_label"].tolist()
+            default_map_slot = (
+                short_df.iloc[0]["slot_label"]
+                if not short_df.empty
+                else peak_row["slot_label"]
+            )
+            mc1, mc2 = st.columns([3.0, 1.2])
+            with mc1:
+                sel_map_slot = st.select_slider(
+                    "Chọn khung giờ xem trên bản đồ (48 giờ tới)",
+                    options=slot_list,
+                    value=default_map_slot,
+                    key="hn_map_slot_slider",
+                )
+            with mc2:
+                st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
+                show_map_routes = st.checkbox("Hiện tuyến điều xe (≤ 6 km)", value=True, key="hn_show_map_routes")
+
+            slot_row = df_fc[df_fc["slot_label"] == sel_map_slot].iloc[0]
+
+            # Tổng hợp số xe đã điều bổ sung riêng cho từng trạm tại khung giờ đang xem
+            st_added_for_slot: dict[str, int] = {}
+            for tk in st.session_state["hn_dispatch_tickets"]:
+                if tk["slot"] == sel_map_slot:
+                    st_added_for_slot[tk["area"]] = st_added_for_slot.get(tk["area"], 0) + int(tk["qty"])
+
+            df_map_st = allocate_hanoi_stations_for_hour(
+                pred_reg=float(slot_row["pred_registered"]),
+                pred_cas=float(slot_row["pred_casual"]),
+                eff_hourly_cap=eff_hourly_cap,
+                station_added_map=st_added_for_slot,
+            )
+            routes_tbl, map_routes = build_hanoi_map_routes(df_map_st, max_routes=5, max_km=6.0)
+
+            st.caption(
+                f"Khung giờ {sel_map_slot} ({slot_row['day_kind']}, {slot_row['temp_c']:.1f} °C, "
+                f"tổng dự báo {fmt_vi_int(slot_row['pred_total'])} lượt). "
+                "Phân bổ theo 15 điểm trạm tiêu biểu dựa trên trọng số khu vực đi làm và vãng lai "
+                "(mô phỏng từ tổng dự báo vì TNGo chưa mở API trạm trực tiếp)."
+            )
+
+            map_col, ctrl_col = st.columns([1.65, 1.0])
+            with map_col:
+                fig_hn_map = px.scatter_map(
+                    df_map_st,
+                    lat="lat",
+                    lon="lon",
+                    color="trang_thai",
+                    size="marker_size",
+                    size_max=18,
+                    zoom=12.1,
+                    center=dict(lat=HANOI_LAT, lon=HANOI_LON - 0.02),
+                    hover_name="name",
+                    custom_data=["name"],
+                    hover_data={
+                        "district": True,
+                        "zone": True,
+                        "tong_cung": True,
+                        "cau_du_bao": True,
+                        "thieu_xe": True,
+                        "du_xe": True,
+                        "lat": False,
+                        "lon": False,
+                        "marker_size": False,
+                    },
+                    labels={
+                        "trang_thai": "Trạng thái",
+                        "district": "Quận",
+                        "zone": "Đặc thù",
+                        "tong_cung": "Xe hiện có",
+                        "cau_du_bao": "Cầu dự báo",
+                        "thieu_xe": "Thiếu xe",
+                        "du_xe": "Dư xe",
+                    },
+                    color_discrete_map={
+                        "Thiếu nhiều xe": "#ef4444",
+                        "Thiếu nhẹ": "#f59e0b",
+                        "Cân bằng": "#10b981",
+                        "Đang dư xe (Nguồn rút)": "#3b82f6",
+                    },
+                    map_style="carto-darkmatter" if t["is_dark"] else "open-street-map",
+                    title=f"Bản đồ phân bổ 15 điểm trạm Hà Nội lúc {sel_map_slot}",
+                )
+
+                if show_map_routes and map_routes:
+                    rlats, rlons, rtxts = [], [], []
+                    for rt in map_routes:
+                        rlats.extend([rt["src_lat"], rt["dst_lat"], None])
+                        rlons.extend([rt["src_lon"], rt["dst_lon"], None])
+                        rtxts.extend(
+                            [
+                                f"{rt['route_id']}: Lấy {rt['qty']} xe từ {rt['src_name']} → {rt['dst_name']} ({rt['dist_km']} km)",
+                                f"{rt['route_id']}: Giao {rt['qty']} xe tới {rt['dst_name']} ({rt['dist_km']} km)",
+                                "",
+                            ]
+                        )
+                    fig_hn_map.add_trace(
+                        go.Scattermap(
+                            lat=rlats,
+                            lon=rlons,
+                            mode="lines+markers",
+                            name="Tuyến điều xe đề xuất",
+                            line=dict(width=3.0, color="#38bdf8"),
+                            marker=dict(size=7, color="#38bdf8"),
+                            text=rtxts,
+                            hoverinfo="text",
+                        )
+                    )
+
+                fig_hn_map.update_layout(
+                    paper_bgcolor="rgba(0,0,0,0)",
+                    font=dict(family="Inter, sans-serif", color=t["text_primary"], size=13),
+                    title=dict(font=dict(color=t["text_primary"], size=15), x=0.01, y=0.98),
+                    margin=dict(l=0, r=0, t=42, b=0),
+                    height=470,
+                    legend=dict(
+                        orientation="h",
+                        yanchor="bottom",
+                        y=0.01,
+                        xanchor="left",
+                        x=0.01,
+                        bgcolor="rgba(15,20,34,0.82)" if t["is_dark"] else "rgba(255,255,255,0.92)",
+                        bordercolor=t["card_border"],
+                        borderwidth=1,
+                        font=dict(color=t["text_primary"], size=12),
+                    ),
+                )
+                map_ev = st.plotly_chart(
+                    fig_hn_map,
+                    use_container_width=True,
+                    on_select="rerun",
+                    selection_mode="points",
+                    key="hn_interactive_map",
+                )
+
+            # Xác định trạm đang chọn (ưu tiên click trực tiếp trên bản đồ)
+            clicked_st_name = None
+            if map_ev and hasattr(map_ev, "selection") and map_ev.selection and map_ev.selection.points:
+                pt0 = map_ev.selection.points[0]
+                if "customdata" in pt0 and pt0["customdata"]:
+                    clicked_st_name = pt0["customdata"][0]
+
+            with ctrl_col:
+                st.markdown("**Kiểm tra & thao tác tại trạm**")
+                st_names = df_map_st["name"].tolist()
+                default_st_idx = (
+                    st_names.index(clicked_st_name)
+                    if clicked_st_name in st_names
+                    else int(df_map_st["thieu_xe"].idxmax())
+                )
+                sel_st_name = st.selectbox(
+                    "Chọn trạm (hoặc bấm trực tiếp chấm trên bản đồ)",
+                    options=st_names,
+                    index=default_st_idx,
+                    key="hn_map_station_sel",
+                )
+                st_cur = df_map_st[df_map_st["name"] == sel_st_name].iloc[0]
+
+                st.markdown(
+                    render_flat_kpi(
+                        f"{st_cur['name']} ({st_cur['district']})",
+                        f"Thiếu {int(st_cur['thieu_xe'])} xe" if st_cur["thieu_xe"] > 0 else f"Dư {int(st_cur['du_xe'])} xe",
+                        f"Đặc thù: {st_cur['zone']} · Hiện có {int(st_cur['tong_cung'])} xe "
+                        f"(đã bổ sung {int(st_cur['xe_bo_sung'])}) · Cầu dự báo {int(st_cur['cau_du_bao'])} lượt "
+                        f"(đi làm {int(st_cur['cau_di_lam'])}, vãng lai {int(st_cur['cau_vang_lai'])})",
+                        warn=bool(st_cur["thieu_xe"] > 0),
+                    ),
+                    unsafe_allow_html=True,
+                )
+
+                b_qty = st.number_input(
+                    "Số xe điều bổ sung cho trạm này",
+                    min_value=2,
+                    max_value=100,
+                    value=max(int(st_cur["thieu_xe"]), 6),
+                    step=2,
+                    key="hn_map_add_qty",
+                )
+                if st.button(
+                    "Điều xe ngay cho trạm đang chọn",
+                    icon=":material/local_shipping:",
+                    use_container_width=True,
+                    key="btn_dispatch_one_station",
+                ):
+                    st.session_state["hn_dispatch_tickets"].append(
+                        {
+                            "slot": sel_map_slot,
+                            "area": sel_st_name,
+                            "qty": int(b_qty),
+                            "team": "Tổ xe tải 1",
+                            "note": f"Tạo từ bản đồ ({st_cur['district']})",
+                        }
+                    )
+                    st.rerun()
+
+                if not routes_tbl.empty:
+                    if st.button(
+                        f"Áp dụng cả {len(routes_tbl)} tuyến đề xuất cho giờ {sel_map_slot}",
+                        icon=":material/bolt:",
+                        use_container_width=True,
+                        key="btn_apply_all_routes",
+                    ):
+                        for idx_r, rr in routes_tbl.iterrows():
+                            st.session_state["hn_dispatch_tickets"].append(
+                                {
+                                    "slot": sel_map_slot,
+                                    "area": rr["Trạm nhận xe"],
+                                    "qty": int(rr["Số xe chuyển"]),
+                                    "team": f"Tổ xe tải {(idx_r % 2) + 1}",
+                                    "note": f"Lấy từ {rr['Trạm lấy xe']} ({rr['Khoảng cách (km)']} km)",
+                                }
+                            )
+                        st.rerun()
+
+                near_surplus = find_nearest_surplus_stations(df_map_st, sel_st_name, top_n=3)
+                if not near_surplus.empty:
+                    st.markdown("**Trạm lân cận còn dư xe (gợi ý nguồn rút)**")
+                    st.markdown(render_plain_table(near_surplus), unsafe_allow_html=True)
+
+            if not routes_tbl.empty:
+                st.markdown(f"**Tuyến xe tải đề xuất lúc {sel_map_slot} (bán kính ≤ 6 km)**")
+                st.markdown(render_plain_table(routes_tbl), unsafe_allow_html=True)
+            else:
+                st.caption(f"Lúc {sel_map_slot}, các điểm trạm trên bản đồ đều đủ xe so với cầu dự báo.")
 
         with hn_t1:
             # Biểu đồ 1: Dự báo lượt thuê 48 giờ (không ghép trục phụ để tránh số lẻ rối mắt)
